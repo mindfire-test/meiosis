@@ -11,6 +11,7 @@ import (
 	"github.com/mindfire-test/meiosis/pkg/crypto"
 	specv1 "github.com/mindfire-test/meiosis/pkg/spec/v1"
 	"github.com/mindfire-test/meiosis/pkg/storage"
+	"github.com/mindfire-test/meiosis/pkg/worlds"
 )
 
 // RefUpdateParams describes one observed ref update to record.
@@ -22,6 +23,13 @@ type RefUpdateParams struct {
 
 	World     specv1.WorldHash
 	BaseWorld *specv1.WorldHash
+
+	// Manifest is the path→digest map for World; persisted to KindWorld when
+	// non-nil and World is not EmptyWorld().
+	Manifest worlds.Manifest
+	// BaseManifest is the path→digest map for BaseWorld when that world was
+	// freshly computed and must be persisted.
+	BaseManifest worlds.Manifest
 
 	PushedBy string
 	Token    *specv1.CapabilityToken
@@ -61,6 +69,17 @@ func (s *Store) RecordRefUpdate(ctx context.Context, p RefUpdateParams, key ed25
 			return err
 		}
 		rec.Attempt = attempt
+
+		if p.Manifest != nil && p.World != EmptyWorld() {
+			if err = saveWorldManifestTx(ctx, tx, p.World, p.Manifest); err != nil {
+				return err
+			}
+		}
+		if p.BaseManifest != nil && p.BaseWorld != nil && *p.BaseWorld != EmptyWorld() {
+			if err = saveWorldManifestTx(ctx, tx, *p.BaseWorld, p.BaseManifest); err != nil {
+				return err
+			}
+		}
 
 		id, err := specv1.NewContentID("ref_", rec)
 		if err != nil {

@@ -3,11 +3,11 @@ package graph
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 
 	specv1 "github.com/mindfire-test/meiosis/pkg/spec/v1"
 	"github.com/mindfire-test/meiosis/pkg/storage"
+	"github.com/mindfire-test/meiosis/pkg/worlds"
 )
 
 // Change statuses.
@@ -101,21 +101,20 @@ func (s *Store) Changes(ctx context.Context, attemptID, against string) ([]FileC
 		return nil, err
 	}
 
-	var changes []FileChange
-	for path, a := range after {
-		switch b, ok := before[path]; {
-		case !ok:
-			changes = append(changes, FileChange{Path: path, Status: ChangeAdded, After: a})
-		case b != a:
-			changes = append(changes, FileChange{Path: path, Status: ChangeModified, Before: b, After: a})
+	diff := worlds.DiffManifests(worlds.Manifest(before), worlds.Manifest(after))
+	changes := make([]FileChange, 0, len(diff.Changes))
+	for _, c := range diff.Changes {
+		fc := FileChange{Path: c.Path, Before: c.Before, After: c.After}
+		switch c.Kind {
+		case worlds.Added:
+			fc.Status = ChangeAdded
+		case worlds.Modified:
+			fc.Status = ChangeModified
+		case worlds.Deleted:
+			fc.Status = ChangeDeleted
 		}
+		changes = append(changes, fc)
 	}
-	for path, b := range before {
-		if _, ok := after[path]; !ok {
-			changes = append(changes, FileChange{Path: path, Status: ChangeDeleted, Before: b})
-		}
-	}
-	sort.Slice(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })
 	for i := range changes {
 		for _, side := range []struct {
 			blob string
