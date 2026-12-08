@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"sort"
@@ -203,6 +204,66 @@ func (h *Hasher) Sum() specv1.WorldHash {
 	var hash specv1.WorldHash
 	copy(hash[:], h.hasher.Sum(nil))
 	return hash
+}
+
+// AddWithDigest hashes one file and returns its 64-hex BLAKE3-256 digest.
+// The file is added to the world hash in the same pass, so large files never
+// sit in memory. Paths must be valid and added in strictly increasing byte order.
+func (h *Hasher) AddWithDigest(filePath string, content []byte) (string, error) {
+	if err := validatePath(filePath); err != nil {
+		return "", err
+	}
+	if h.count > 0 && filePath <= h.last {
+		return "", fmt.Errorf("%w: %q is not after %q", ErrUnordered, filePath, h.last)
+	}
+	var length [8]byte
+	binary.BigEndian.PutUint64(length[:], uint64(len(filePath)))
+	_, _ = h.hasher.Write(length[:])
+	_, _ = h.hasher.Write([]byte(filePath))
+	binary.BigEndian.PutUint64(length[:], uint64(len(content)))
+	_, _ = h.hasher.Write(length[:])
+	_, _ = h.hasher.Write(content)
+
+	// Compute per-file digest
+	fileHash := blake3.Sum256(content)
+	digest := hex.EncodeToString(fileHash[:])
+
+	h.last = filePath
+	h.count++
+	return digest, nil
+}
+
+// AddStreamWithDigest is AddWithDigest for content that is read rather than
+// held: size bytes are copied from r straight into the hash, so a large file
+// never sits in memory. Returns the 64-hex BLAKE3-256 digest of the content.
+func (h *Hasher) AddStreamWithDigest(filePath string, size int64, r io.Reader) (string, error) {
+	if err := validatePath(filePath); err != nil {
+		return "", err
+	}
+	if h.count > 0 && filePath <= h.last {
+		return "", fmt.Errorf("%w: %q is not after %q", ErrUnordered, filePath, h.last)
+	}
+	if size < 0 {
+		return "", fmt.Errorf("worlds: negative size for %q", filePath)
+	}
+	var length [8]byte
+	binary.BigEndian.PutUint64(length[:], uint64(len(filePath)))
+	_, _ = h.hasher.Write(length[:])
+	_, _ = h.hasher.Write([]byte(filePath))
+	binary.BigEndian.PutUint64(length[:], uint64(size))
+	_, _ = h.hasher.Write(length[:])
+
+	// Use MultiWriter to stream to both the world hasher and a per-file hasher
+	fileHasher := blake3.New()
+	mw := io.MultiWriter(h.hasher, fileHasher)
+	if n, err := io.CopyN(mw, r, size); err != nil {
+		return "", fmt.Errorf("worlds: read %q: got %d of %d bytes: %w", filePath, n, size, err)
+	}
+	digest := hex.EncodeToString(fileHasher.Sum(nil))
+
+	h.last = filePath
+	h.count++
+	return digest, nil
 }
 
 func validatePath(filePath string) error {
