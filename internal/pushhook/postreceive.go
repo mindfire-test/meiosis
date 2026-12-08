@@ -92,7 +92,8 @@ func (s *session) record(ctx context.Context, u Update, keys crypto.KeyPair, out
 	}
 	rec, err := s.store.RecordRefUpdate(ctx, graph.RefUpdateParams{
 		Repo: s.env.Repo, Ref: u.Ref, OldCommit: old, NewCommit: u.New,
-		World: p.World, BaseWorld: p.BaseWorld, PushedBy: p.Pusher, Token: token,
+		World: p.World, BaseWorld: p.BaseWorld, Manifest: p.Manifest, BaseManifest: p.BaseManifest,
+		PushedBy: p.Pusher, Token: token,
 		Intent: intentID, ImplicitIntent: implicit, ChangedPaths: p.Changed, ScopeViolations: p.Violations,
 		SecretScan: string(s.env.Secrets), SecretFindings: p.Findings, SecretScanTruncated: p.Truncated,
 		SignedBy: s.env.Signer,

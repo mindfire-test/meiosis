@@ -25,17 +25,19 @@ const maxListed = 15
 // plan is what pre-receive worked out for one ref, left for post-receive so the
 // tree is not hashed twice.
 type plan struct {
-	Ref        string                  `json:"ref"`
-	Old        string                  `json:"old"`
-	New        string                  `json:"new"`
-	World      specv1.WorldHash        `json:"world"`
-	BaseWorld  *specv1.WorldHash       `json:"base_world,omitempty"`
-	Changed    int                     `json:"changed"`
-	Violations []specv1.ScopeViolation `json:"violations,omitempty"`
-	Findings   []specv1.SecretFinding  `json:"findings,omitempty"`
-	Truncated  bool                    `json:"truncated,omitempty"`
-	Intent     string                  `json:"intent,omitempty"`
-	Pusher     string                  `json:"pusher"`
+	Ref          string                  `json:"ref"`
+	Old          string                  `json:"old"`
+	New          string                  `json:"new"`
+	World        specv1.WorldHash        `json:"world"`
+	Manifest     worlds.Manifest         `json:"manifest,omitempty"`
+	BaseWorld    *specv1.WorldHash       `json:"base_world,omitempty"`
+	BaseManifest worlds.Manifest         `json:"base_manifest,omitempty"`
+	Changed      int                     `json:"changed"`
+	Violations   []specv1.ScopeViolation `json:"violations,omitempty"`
+	Findings     []specv1.SecretFinding  `json:"findings,omitempty"`
+	Truncated    bool                    `json:"truncated,omitempty"`
+	Intent       string                  `json:"intent,omitempty"`
+	Pusher       string                  `json:"pusher"`
 }
 
 func (e Env) planPath(ref, newID string) string {
@@ -212,41 +214,52 @@ func (s *session) examine(ctx context.Context, u Update) (plan, []string, error)
 		return plan{}, hard, nil
 	}
 
-	world, _, err := s.repo.World(ctx, u.New)
+	world, manifest, err := s.repo.WorldManifest(ctx, u.New)
 	if err != nil {
 		return plan{}, nil, fmt.Errorf("cannot hash the new tree into a world: %w", err)
 	}
-	p := plan{Ref: u.Ref, Old: u.Old, New: u.New, World: world, Changed: len(paths), Violations: violations, Pusher: s.pusher, Findings: findings, Truncated: truncated}
+	p := plan{
+		Ref: u.Ref, Old: u.Old, New: u.New, World: world, Manifest: manifest,
+		Changed: len(paths), Violations: violations, Pusher: s.pusher,
+		Findings: findings, Truncated: truncated,
+	}
 	if s.intent != nil {
 		p.Intent = s.intent.ID
 	}
 	if !gitops.IsZero(u.Old) && u.Old != "" {
-		base, err := s.baseWorld(ctx, u)
-		if err != nil {
-			return plan{}, nil, err
+		base, baseManifest, baseErr := s.baseWorld(ctx, u)
+		if baseErr != nil {
+			return plan{}, nil, baseErr
 		}
 		p.BaseWorld = &base
+		p.BaseManifest = baseManifest
 	}
 	return p, nil, nil
 }
 
 // baseWorld is the world of the commit a ref is moving from: the one recorded
-// when that commit arrived, else computed.
-func (s *session) baseWorld(ctx context.Context, u Update) (specv1.WorldHash, error) {
+// when that commit arrived (and already stored in KindWorld), else computed so
+// post-receive can persist its manifest too.
+func (s *session) baseWorld(ctx context.Context, u Update) (specv1.WorldHash, worlds.Manifest, error) {
 	previous, err := s.store.ListRefUpdates(ctx, s.env.Repo, u.Ref)
 	if err != nil {
-		return specv1.WorldHash{}, err
+		return specv1.WorldHash{}, nil, err
 	}
 	for i := len(previous) - 1; i >= 0; i-- {
-		if previous[i].NewCommit == u.Old {
-			return previous[i].World, nil
+		if previous[i].NewCommit != u.Old {
+			continue
 		}
+		world := previous[i].World
+		if _, mErr := s.store.WorldManifest(ctx, world); mErr == nil {
+			return world, nil, nil
+		}
+		break
 	}
-	w, _, err := s.repo.World(ctx, u.Old)
+	w, manifest, err := s.repo.WorldManifest(ctx, u.Old)
 	if err != nil {
-		return specv1.WorldHash{}, fmt.Errorf("cannot hash the old tree into a world: %w", err)
+		return specv1.WorldHash{}, nil, fmt.Errorf("cannot hash the old tree into a world: %w", err)
 	}
-	return w, nil
+	return w, manifest, nil
 }
 
 func listPaths(paths []string) string {
