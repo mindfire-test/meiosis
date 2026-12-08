@@ -3,6 +3,7 @@ package gitops
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/mindfire-test/meiosis/pkg/worlds"
+	"github.com/zeebo/blake3"
 )
 
 func needGit(t *testing.T) {
@@ -145,6 +147,58 @@ func TestWorldEqualsTheHashOfTheSameFilesInMemory(t *testing.T) {
 	}
 	if got != want.Hash() || n != len(files) {
 		t.Fatalf("World = %s (%d files), want %s (%d files): a pushed tree must hash like the same files in an attempt", got, n, want.Hash(), len(files))
+	}
+}
+
+func TestWorldManifestMatchesWorldHashAndPerFileDigests(t *testing.T) {
+	dir, repo := newRepo(t)
+	files := map[string]string{
+		"a.go": "package a", "d/b.go": "package b", "bin.dat": string([]byte{0x00, 0xff, 0x10}),
+		"nested/deep/c.txt": "nested", "empty": "",
+	}
+	for name, content := range files {
+		write(t, dir, name, content)
+	}
+	tip := commit(t, dir, "files")
+
+	hash, manifest, err := repo.WorldManifest(context.Background(), tip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := map[string][]byte{}
+	wantManifest := worlds.Manifest{}
+	for name, content := range files {
+		raw := []byte(content)
+		mem[name] = raw
+		sum := blake3.Sum256(raw)
+		wantManifest[name] = hex.EncodeToString(sum[:])
+	}
+	tree, err := worlds.NewMemoryTree(mem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := worlds.New(context.Background(), tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hash != want.Hash() {
+		t.Fatalf("WorldManifest hash = %s, want %s", hash, want.Hash())
+	}
+	if !reflect.DeepEqual(manifest, wantManifest) {
+		t.Fatalf("WorldManifest digests = %+v, want %+v", manifest, wantManifest)
+	}
+	viaWorld, n, err := repo.World(context.Background(), tip)
+	if err != nil || viaWorld != hash || n != len(files) {
+		t.Fatalf("World delegated = %s (%d), %v; want %s (%d)", viaWorld, n, err, hash, len(files))
+	}
+}
+
+func TestWorldManifestOfEmptyTree(t *testing.T) {
+	dir, repo := newRepo(t)
+	git(t, dir, "commit", "-q", "--allow-empty", "-m", "empty")
+	hash, manifest, err := repo.WorldManifest(context.Background(), git(t, dir, "rev-parse", "HEAD"))
+	if err != nil || hash != worlds.EmptyTreeHash() || len(manifest) != 0 {
+		t.Fatalf("empty WorldManifest = %s, %+v, %v", hash, manifest, err)
 	}
 }
 

@@ -286,9 +286,20 @@ type treeEntry struct {
 // an attempt and the same tree pushed through git hash identically. File modes
 // are not part of a world; a submodule contributes its commit ID.
 func (r Repo) World(ctx context.Context, commit string) (specv1.WorldHash, int, error) {
-	listing, err := r.output(ctx, "ls-tree", "-r", "-z", "--full-tree", commit)
+	hash, manifest, err := r.WorldManifest(ctx, commit)
 	if err != nil {
 		return specv1.WorldHash{}, 0, err
+	}
+	return hash, len(manifest), nil
+}
+
+// WorldManifest hashes the tree at commit into a world hash and returns the
+// per-file BLAKE3-256 digests in a single streaming pass. Empty trees return
+// EmptyTreeHash with an empty manifest.
+func (r Repo) WorldManifest(ctx context.Context, commit string) (specv1.WorldHash, worlds.Manifest, error) {
+	listing, err := r.output(ctx, "ls-tree", "-r", "-z", "--full-tree", commit)
+	if err != nil {
+		return specv1.WorldHash{}, nil, err
 	}
 	var entries []treeEntry
 	for _, rec := range bytes.Split(listing, []byte{0}) {
@@ -298,30 +309,31 @@ func (r Repo) World(ctx context.Context, commit string) (specv1.WorldHash, int, 
 		meta, path, found := bytes.Cut(rec, []byte{'\t'})
 		fields := strings.Fields(string(meta))
 		if !found || len(fields) != 3 {
-			return specv1.WorldHash{}, 0, fmt.Errorf("gitops: unexpected ls-tree record %q", rec)
+			return specv1.WorldHash{}, nil, fmt.Errorf("gitops: unexpected ls-tree record %q", rec)
 		}
 		entries = append(entries, treeEntry{mode: fields[0], kind: fields[1], oid: fields[2], path: string(path)})
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].path < entries[j].path })
 
 	hasher := worlds.NewHasher()
+	manifest := make(worlds.Manifest, len(entries))
 	if len(entries) == 0 {
-		return hasher.Sum(), 0, nil
+		return hasher.Sum(), worlds.Manifest{}, nil
 	}
 
 	cat := r.cmd(ctx, "cat-file", "--batch")
 	stdin, err := cat.StdinPipe()
 	if err != nil {
-		return specv1.WorldHash{}, 0, err
+		return specv1.WorldHash{}, nil, err
 	}
 	stdout, err := cat.StdoutPipe()
 	if err != nil {
-		return specv1.WorldHash{}, 0, err
+		return specv1.WorldHash{}, nil, err
 	}
 	var stderr bytes.Buffer
 	cat.Stderr = &stderr
 	if err = cat.Start(); err != nil {
-		return specv1.WorldHash{}, 0, fmt.Errorf("git cat-file: %w", err)
+		return specv1.WorldHash{}, nil, fmt.Errorf("git cat-file: %w", err)
 	}
 	reader := bufio.NewReaderSize(stdout, 1<<16)
 	finish := func(runErr error) error {
@@ -338,37 +350,41 @@ func (r Repo) World(ctx context.Context, commit string) (specv1.WorldHash, int, 
 
 	for _, e := range entries {
 		if e.kind == "commit" { // a submodule: no blob, only the commit it pins
-			if err = hasher.Add(e.path, []byte("gitlink:"+e.oid)); err != nil {
-				return specv1.WorldHash{}, 0, finish(err)
+			digest, addErr := hasher.AddWithDigest(e.path, []byte("gitlink:"+e.oid))
+			if addErr != nil {
+				return specv1.WorldHash{}, nil, finish(addErr)
 			}
+			manifest[e.path] = digest
 			continue
 		}
 		if _, err = io.WriteString(stdin, e.oid+"\n"); err != nil {
-			return specv1.WorldHash{}, 0, finish(err)
+			return specv1.WorldHash{}, nil, finish(err)
 		}
 		header, readErr := reader.ReadString('\n')
 		if readErr != nil {
-			return specv1.WorldHash{}, 0, finish(fmt.Errorf("read blob header for %q: %w", e.path, readErr))
+			return specv1.WorldHash{}, nil, finish(fmt.Errorf("read blob header for %q: %w", e.path, readErr))
 		}
 		parts := strings.Fields(header)
 		if len(parts) != 3 {
-			return specv1.WorldHash{}, 0, finish(fmt.Errorf("blob %s for %q: %s", e.oid, e.path, strings.TrimSpace(header)))
+			return specv1.WorldHash{}, nil, finish(fmt.Errorf("blob %s for %q: %s", e.oid, e.path, strings.TrimSpace(header)))
 		}
 		size, parseErr := strconv.ParseInt(parts[2], 10, 64)
 		if parseErr != nil {
-			return specv1.WorldHash{}, 0, finish(fmt.Errorf("blob %s: bad size %q", e.oid, parts[2]))
+			return specv1.WorldHash{}, nil, finish(fmt.Errorf("blob %s: bad size %q", e.oid, parts[2]))
 		}
-		if err = hasher.AddStream(e.path, size, reader); err != nil {
-			return specv1.WorldHash{}, 0, finish(err)
+		digest, addErr := hasher.AddStreamWithDigest(e.path, size, reader)
+		if addErr != nil {
+			return specv1.WorldHash{}, nil, finish(addErr)
 		}
+		manifest[e.path] = digest
 		if _, err = reader.ReadByte(); err != nil { // the newline after the content
-			return specv1.WorldHash{}, 0, finish(err)
+			return specv1.WorldHash{}, nil, finish(err)
 		}
 	}
 	if err = finish(nil); err != nil {
-		return specv1.WorldHash{}, 0, err
+		return specv1.WorldHash{}, nil, err
 	}
-	return hasher.Sum(), len(entries), nil
+	return hasher.Sum(), manifest, nil
 }
 
 // ErrNoRepo is returned when a path is not a git repository.
