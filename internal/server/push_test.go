@@ -331,4 +331,64 @@ func TestOperationsAndRevocationApplyToGit(t *testing.T) {
 	}
 }
 
+func TestPushedWorldsPersistManifestsAndDiffWorlds(t *testing.T) {
+	e := newEnv(t, options{unauthenticated: true})
+	w := e.workdir()
+	w.write("a.txt", "one\n")
+	w.write("b.txt", "two\n")
+	w.commit("commit 1")
+	w.git("remote", "add", "origin", e.repoURL)
+	if out, err := w.push("", "origin", "main"); err != nil {
+		t.Fatalf("push 1: %v\n%s", err, out)
+	}
+
+	w.write("a.txt", "one-v2\n")
+	w.write("c.txt", "three\n")
+	if err := os.Remove(filepath.Join(w.dir, "b.txt")); err != nil {
+		t.Fatal(err)
+	}
+	w.commit("commit 2")
+	if out, err := w.push("", "origin", "main"); err != nil {
+		t.Fatalf("push 2: %v\n%s", err, out)
+	}
+
+	updates := e.refUpdates()
+	if len(updates) != 2 {
+		t.Fatalf("ref updates = %d, want 2", len(updates))
+	}
+	world1, world2 := updates[0].World, updates[1].World
+	idx := e.store.WorldIndex()
+	ctx := context.Background()
+
+	m1, err := idx.Manifest(ctx, world1)
+	if err != nil {
+		t.Fatalf("manifest world1: %v", err)
+	}
+	if len(m1) != 2 || m1["a.txt"] == "" || m1["b.txt"] == "" {
+		t.Fatalf("manifest world1 = %+v", m1)
+	}
+	m2, err := idx.Manifest(ctx, world2)
+	if err != nil {
+		t.Fatalf("manifest world2: %v", err)
+	}
+	if len(m2) != 2 || m2["a.txt"] == "" || m2["c.txt"] == "" {
+		t.Fatalf("manifest world2 = %+v", m2)
+	}
+	if _, ok := m2["b.txt"]; ok {
+		t.Fatalf("b.txt should be deleted in world2: %+v", m2)
+	}
+
+	diff, err := idx.DiffWorlds(ctx, world1, world2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byPath := map[string]string{}
+	for _, c := range diff.Changes {
+		byPath[c.Path] = string(c.Kind)
+	}
+	if byPath["a.txt"] != "modified" || byPath["b.txt"] != "deleted" || byPath["c.txt"] != "added" {
+		t.Fatalf("DiffWorlds = %+v", diff.Changes)
+	}
+}
+
 // ---- scope enforcement at push time (FR-3.4) -------------------------------

@@ -308,12 +308,8 @@ func (s *Store) CommitAttempt(ctx context.Context, p CommitParams, signerKey ed2
 			}
 		}
 
-		manifestBytes, err := specv1.Canonicalize(manifest)
-		if err != nil {
-			return fmt.Errorf("graph: encode world manifest: %w", err)
-		}
-		if err = putImmutable(ctx, tx, storage.KindWorld, world.Hash().String(), manifestBytes); err != nil {
-			return fmt.Errorf("graph: persist world: %w", err)
+		if err = saveWorldManifestTx(ctx, tx, world.Hash(), worlds.Manifest(manifest)); err != nil {
+			return err
 		}
 
 		prevWorld, newWorld := attempt.World, world.Hash()
