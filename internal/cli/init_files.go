@@ -45,7 +45,7 @@ func (w *bootstrapWriter) write(path string, data []byte, perm os.FileMode, forc
 }
 
 func writeConfigFile(w *bootstrapWriter, path string, force, strict bool) error {
-	content := fmt.Sprintf("repo: .\nformat: text\nverbose: false\nstrict: %t\n# Credentials found in pushes: off, warn or block (block refuses pushes with high-confidence matches).\nsecrets: warn\n", strict)
+	content := fmt.Sprintf("repo: .\nformat: text\nverbose: false\nstrict: %t\n# Credentials found in pushes: off, warn or block (block refuses pushes with high-confidence matches).\nsecrets: warn\n# Refs that require a merge verdict before a push is accepted (opt-in).\n# protect:\n#   - refs/heads/main\n", strict)
 	if _, err := os.Stat(path); err == nil {
 		if !force {
 			_, _ = fmt.Fprintf(w.out, "exists:  %s\n", relHome(path))

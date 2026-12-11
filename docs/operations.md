@@ -38,6 +38,7 @@ loopback only behind TLS: tokens are bearer credentials.
 |---|---|---|
 | `strict` | `true` (default after init) / `false` | `true` forbids running without capability tokens, and `--allow-unauthenticated` is refused |
 | `secrets` | `warn` (default) / `block` / `off` | credential scanning of pushes; `block` refuses high-confidence matches |
+| `protect` | list of full refs (opt-in, empty by default) | pushes to these refs need a `merge` verdict for the pushed world; successful pushes mark the attempt and intent `merged` |
 
 Flags override config; `mei serve --help` lists them.
 
