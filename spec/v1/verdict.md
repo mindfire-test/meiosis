@@ -10,6 +10,7 @@ A **Verdict** records a merge decision and everything that produced it. It acts 
 
 ### Core Fields
 - `attempt` (String, required): The `AttemptID` this verdict applies to.
+- `world` (String, optional): The `WorldHash` the attempt had when the decision was made. A verdict decides one world: when the attempt is committed again, its earlier verdicts do not apply to the new world, and a protected ref admits a push only under a `"merge"` verdict whose `world` is the pushed world. Verdicts recorded before this field existed have none and authorize no protected push.
 - `decision` (String, required): The final outcome. Allowed values: `"merge"`, `"reject"`, `"escalate"`.
 - `decided_by` (String, required): PrincipalID of the entity that made the decision (e.g., a human reviewer, or the automated policy engine principal).
 - `policy_ref` (String, required): The path and content digest of the Rego policy used to make the decision (e.g., `.meiosis/policy/default.rego @ 7c1a9e`).

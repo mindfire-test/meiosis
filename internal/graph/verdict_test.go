@@ -104,6 +104,9 @@ func TestEvaluateMergeMergesWithIndependentEvidence(t *testing.T) {
 	if verdict.PolicyRef != policy.BuiltinRef || verdict.DecidedBy != graph.PolicyPrincipal {
 		t.Fatalf("verdict = %+v", verdict)
 	}
+	if verdict.World == nil || *verdict.World != res.Attempt.World {
+		t.Fatalf("verdict world = %v, want the attempt's world %s", verdict.World, res.Attempt.World.Short())
+	}
 	if err = graph.VerifyVerdict(verdict, env.keys.PublicKey); err != nil {
 		t.Fatal(err)
 	}
@@ -228,11 +231,44 @@ func TestReviewRestrictions(t *testing.T) {
 		if verdict.Decision != specv1.VerdictDecisionMerge || verdict.PolicyRef != graph.HumanReviewPolicyRef {
 			t.Fatalf("verdict = %+v", verdict)
 		}
+		if verdict.World == nil || *verdict.World != attempt.World {
+			t.Fatalf("review world = %v, want the attempt's world", verdict.World)
+		}
 		latest, err := env.store.LatestVerdict(context.Background(), attempt.ID)
 		if err != nil || latest.Signature != verdict.Signature {
 			t.Fatalf("LatestVerdict = %+v, %v", latest, err)
 		}
 	})
+}
+
+func TestReviewRefusesAnEscalationDecidedOnAnEarlierWorld(t *testing.T) {
+	env := newAttemptEnv(t)
+	ctx := context.Background()
+	attempt := env.open(t, env.intent(t, specv1.ScopeModeEnforce))
+	commit := func(path string) {
+		t.Helper()
+		if _, err := env.write(attempt, path, "x"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.store.CommitAttempt(ctx, graph.CommitParams{
+			Attempt: attempt.ID, Author: "agent:impl", Model: "m", ModelVer: "1", Tools: []string{"t"},
+		}, env.keys.PrivateKey); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit("src/a.go")
+	escalated, err := env.store.EvaluateMerge(ctx, graph.EvaluateMergeParams{Attempt: attempt.ID}, env.keys.PrivateKey)
+	if err != nil || escalated.Decision != specv1.VerdictDecisionEscalate {
+		t.Fatalf("verdict = %+v, %v; want escalate", escalated, err)
+	}
+	commit("src/b.go")
+
+	_, err = env.store.ReviewVerdict(ctx, graph.ReviewParams{
+		Attempt: attempt.ID, Reviewer: "human:lakin", Approve: true, Rationale: "approving what I saw",
+	}, env.keys.PrivateKey)
+	if !errors.Is(err, graph.ErrNotEscalated) {
+		t.Fatalf("error = %v, want ErrNotEscalated for a review of an earlier world", err)
+	}
 }
 
 func TestReviewCannotOverrideReject(t *testing.T) {

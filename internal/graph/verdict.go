@@ -242,8 +242,10 @@ func (s *Store) EvaluateMerge(ctx context.Context, p EvaluateMergeParams, key ed
 	if err != nil {
 		return specv1.Verdict{}, fmt.Errorf("graph: encode policy input: %w", err)
 	}
+	world := attempt.World
 	verdict := specv1.Verdict{
 		Attempt:   attempt.ID,
+		World:     &world,
 		Decision:  specv1.VerdictDecision(result.Decision),
 		DecidedBy: decidedBy,
 		PolicyRef: engine.Ref(),
@@ -285,6 +287,9 @@ func (s *Store) ReviewVerdict(ctx context.Context, p ReviewParams, key ed25519.P
 	if latest.Decision != specv1.VerdictDecisionEscalate {
 		return specv1.Verdict{}, fmt.Errorf("%w: latest decision is %s", ErrNotEscalated, latest.Decision)
 	}
+	if latest.World == nil || *latest.World != attempt.World {
+		return specv1.Verdict{}, fmt.Errorf("%w: the escalation was not decided on the attempt's current world %s; request a merge again", ErrNotEscalated, attempt.World.Short())
+	}
 
 	decision := specv1.VerdictDecisionReject
 	if p.Approve {
@@ -299,8 +304,10 @@ func (s *Store) ReviewVerdict(ctx context.Context, p ReviewParams, key ed25519.P
 	if err != nil {
 		return specv1.Verdict{}, fmt.Errorf("graph: encode review input: %w", err)
 	}
+	world := attempt.World
 	verdict := specv1.Verdict{
 		Attempt:   attempt.ID,
+		World:     &world,
 		Decision:  decision,
 		DecidedBy: p.Reviewer,
 		PolicyRef: HumanReviewPolicyRef,
