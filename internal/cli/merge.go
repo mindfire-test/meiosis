@@ -127,8 +127,12 @@ func resolveAttemptRef(store *graph.Store, ref string) (specv1.Attempt, error) {
 }
 
 func renderVerdict(w io.Writer, v specv1.Verdict) error {
-	_, err := fmt.Fprintf(w, "decision   %s\nattempt    %s\ndecided_by %s\npolicy     %s\nrisk       blast=%d sensitive=%v\nrationale  %s\ndecided_at %s\n",
-		v.Decision, v.Attempt, v.DecidedBy, v.PolicyRef,
+	world := "none"
+	if v.World != nil {
+		world = v.World.Short()
+	}
+	_, err := fmt.Fprintf(w, "decision   %s\nattempt    %s\nworld      %s\ndecided_by %s\npolicy     %s\nrisk       blast=%d sensitive=%v\nrationale  %s\ndecided_at %s\n",
+		v.Decision, v.Attempt, world, v.DecidedBy, v.PolicyRef,
 		v.Risk.BlastRadius, v.Risk.SensitivePaths,
 		v.Rationale, v.DecidedAt.UTC().Format("2006-01-02T15:04:05Z"))
 	return err
@@ -142,6 +146,9 @@ func renderMergeWhy(w io.Writer, why graph.MergeWhy) error {
 	} else {
 		v := why.Verdict
 		p("decision %s\n", v.Decision)
+		if v.World != nil {
+			p("world    %s\n", v.World.Short())
+		}
 		p("policy   %s\n", v.PolicyRef)
 		p("by       %s\n", v.DecidedBy)
 		p("rationale %s\n", v.Rationale)
