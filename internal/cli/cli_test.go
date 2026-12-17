@@ -21,7 +21,7 @@ func execute(t *testing.T, args ...string) string {
 }
 
 func TestCommandsExecute(t *testing.T) {
-	for _, name := range []string{"intent", "attempt", "evidence"} {
+	for _, name := range []string{"intent", "attempt", "evidence", "merge", "review"} {
 		t.Run(name, func(t *testing.T) {
 			if output := execute(t, name); !strings.Contains(output, name) {
 				t.Fatalf("output = %q, want command name", output)
