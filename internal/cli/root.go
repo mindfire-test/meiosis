@@ -80,6 +80,8 @@ func New(config *viper.Viper) *cobra.Command {
 		newRefsCommand(settings),
 		newWorkCommand(settings),
 		newOpCommand(settings),
+		newMergeCommand(settings),
+		newReviewCommand(settings),
 		newBackupCommand(settings),
 		newRestoreCommand(settings),
 		newVersionCommand(),
