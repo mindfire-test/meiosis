@@ -110,6 +110,9 @@ func (s *session) preReceive(ctx context.Context, updates []Update, out io.Write
 			continue
 		}
 		reasons = append(reasons, hard...)
+		if len(hard) == 0 {
+			reasons = append(reasons, s.checkProtectedRef(ctx, p)...)
+		}
 		plans = append(plans, p)
 	}
 	if len(reasons) > 0 {
