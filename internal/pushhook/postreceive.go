@@ -2,16 +2,19 @@ package pushhook
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/mindfire-test/meiosis/internal/gitops"
 	"github.com/mindfire-test/meiosis/internal/graph"
 	"github.com/mindfire-test/meiosis/internal/identity"
+	"github.com/mindfire-test/meiosis/internal/repoconfig"
 	"github.com/mindfire-test/meiosis/internal/secrets"
 	"github.com/mindfire-test/meiosis/pkg/crypto"
 	specv1 "github.com/mindfire-test/meiosis/pkg/spec/v1"
@@ -106,6 +109,33 @@ func (s *session) record(ctx context.Context, u Update, keys crypto.KeyPair, out
 		line += ", delivers attempt " + rec.Attempt
 	}
 	_, _ = fmt.Fprintf(out, "meiosis: %s)\n", line)
+
+	if repoconfig.IsProtected(filepath.Dir(s.env.DB), u.Ref) {
+		return s.markDelivered(ctx, out, rec, keys.PrivateKey)
+	}
+	return nil
+}
+
+// markDelivered marks the attempt a protected push delivered as merged. The
+// record links an attempt only when it shares the push's intent, and a push to
+// a protected ref usually runs under the pusher's own intent, so the attempt is
+// found by world: the same lookup pre-receive used to admit the push.
+func (s *session) markDelivered(ctx context.Context, out io.Writer, rec specv1.RefUpdate, key ed25519.PrivateKey) error {
+	attemptID := rec.Attempt
+	if attemptID == "" {
+		attempt, err := s.store.AttemptForWorld(ctx, rec.World)
+		if errors.Is(err, graph.ErrNoAttemptForWorld) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("find the attempt delivered to %s: %w", rec.Ref, err)
+		}
+		attemptID = attempt.ID
+	}
+	if err := s.store.MarkMerged(ctx, attemptID, s.env.Signer, key); err != nil {
+		return fmt.Errorf("mark attempt %s merged: %w", attemptID, err)
+	}
+	_, _ = fmt.Fprintf(out, "meiosis: attempt %s and its intent are now merged\n", shortID(attemptID))
 	return nil
 }
 
