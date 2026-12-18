@@ -160,8 +160,8 @@ func TestToolsListIncludesValidInputSchemas(t *testing.T) {
 	s := newTestServer(t)
 	listed := s.handleToolsList().(map[string]any)
 	tools := listed["tools"].([]map[string]any)
-	if len(tools) != 18 {
-		t.Fatalf("tools/list returned %d tools, want 18", len(tools))
+	if len(tools) != 23 {
+		t.Fatalf("tools/list returned %d tools, want 23", len(tools))
 	}
 	for _, tool := range tools {
 		name := tool["name"]
