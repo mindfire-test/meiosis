@@ -20,7 +20,7 @@ type attemptEnv struct {
 	keys    crypto.KeyPair
 }
 
-func newAttemptEnv(t *testing.T) *attemptEnv {
+func newAttemptEnv(t testing.TB) *attemptEnv {
 	t.Helper()
 	backend, err := sqlite.Open(":memory:")
 	if err != nil {
