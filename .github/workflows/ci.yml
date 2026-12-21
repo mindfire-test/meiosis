@@ -75,6 +75,10 @@ jobs:
         env:
           MEI_REQUIRE_SOCKET_CHECK: "1"
         run: make test
+      # make test runs under -race, which skews timing, so the latency budgets
+      # are checked in a separate run without it.
+      - name: Latency budgets
+        run: make budget
 
   # A second implementation of the format's hashing and signing must agree with
   # the Go one on the known-answer vectors.
