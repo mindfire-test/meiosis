@@ -61,4 +61,5 @@ Changes to the `v1` format. Within `v1` only optional fields may be added and re
   - Attempt storage clarified: immutable creation record plus a separate signed state snapshot; world manifests and per-world attestations are immutable.
   - `Operation` object added: the signed, append-only log of a workspace, with periodic snapshots (FR-2.3, FR-2.5, FR-2.6). `Attempt.forked_from` (optional) added. Capability operations `evidence_query`, `workspace_fork`, `workspace_diff`, `workspace_oplog`, `workspace_undo` added.
   - `RefUpdate` gained optional `secret_scan`, `secret_findings` and `secret_scan_truncated` (NFR-4.4).
+  - Capability operation `change_standing` added: the live standing of changes delivered to a ref (FR-4.10, FR-3.6). It reads only; no object is added.
   - World-hash byte encoding written out exactly. Known-answer conformance vectors added for canonical JSON, signatures, content IDs and world hashes, with an independent Python verifier.
