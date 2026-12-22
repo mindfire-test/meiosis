@@ -78,6 +78,7 @@ func New(config *viper.Viper) *cobra.Command {
 		newTokenCommand(settings),
 		newRemoteCommand(settings),
 		newRefsCommand(settings),
+		newStandingCommand(settings),
 		newWorkCommand(settings),
 		newOpCommand(settings),
 		newMergeCommand(settings),

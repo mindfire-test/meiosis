@@ -27,7 +27,7 @@ func toolInputSchema(s string) map[string]any {
 
 func (s *Server) registerTools() {
 	s.tools = map[string]tool{}
-	for _, group := range []map[string]tool{intentTools(), attemptTools(), evidenceTools(), workspaceTools(), authorityTools(), mergeTools()} {
+	for _, group := range []map[string]tool{intentTools(), attemptTools(), evidenceTools(), workspaceTools(), authorityTools(), mergeTools(), standingTools()} {
 		maps.Copy(s.tools, group)
 	}
 }

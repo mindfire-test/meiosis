@@ -88,7 +88,48 @@ hooks, separate processes; use `mei refs`).
 
 ## Capacity
 
-None of the SRS's performance targets (NFR-1.x, NFR-2.x) has a benchmark in CI
-yet, and none should be treated as met. Measured and recorded: forking a
-workspace takes about 0.35 ms whether it holds 10 files or 1,000
-(`go test ./internal/graph -bench ForkAttempt`).
+One SRS performance target is checked in CI: NFR-1.4, recomputing a change's
+standing in under 200 ms at the 99th percentile. `make budget` measures it on a
+ref that moved 200 times over a 300-file tree since the change landed, with the
+last push breaking it (the worst case, a full walk); it fails the build above
+the budget. It runs without the race detector, which slows code several times
+over. Measured: p99 about 55 ms on a laptop (`go test ./internal/graph -bench
+ChangeStanding`).
+
+The other targets (NFR-1.x, NFR-2.x) have no benchmark in CI yet and should not
+be treated as met. Measured and recorded: forking a workspace takes about
+0.35 ms whether it holds 10 files or 1,000 (`go test ./internal/graph -bench
+ForkAttempt`).
+
+## Change standing (FR-4.10, FR-3.6)
+
+Every change delivered to a ref has a live standing, recomputed on each read
+from the recorded pushes and their world manifests (never the working
+directory), and never stored:
+
+| state | meaning |
+|---|---|
+| `verified` | every requirement is met at the ref's tip by independent passing evidence that is fresh or carried, and no pinned document has changed |
+| `stale` | the requirements were met when the change landed, but the evidence no longer holds at the tip, or a pinned document has changed |
+| `unverified` | the requirements were never met, or no push to the ref carried the attempt's world |
+
+The requirement is one independent passing `test-run`. A stale change names the
+first push that broke it: its commit, who pushed it, when, and the path that
+changed (or "the world changed" for evidence with no footprint). Evidence that
+expired or was superseded makes a change stale with no push to blame.
+
+A context pin is compared with the file's digest in the tip's manifest. A
+changed or deleted pinned document makes every attempt on that intent stale:
+delivered ones, and ones still in flight (for intents of this repository, or
+with a change on the ref). Pins that are URLs or issue IDs are reported
+`unchecked`.
+
+```sh
+mei standing                        # every change on main, and what is stale
+mei standing att_…                  # one change: landed, unmet, the culprit push, pins
+mei standing --ref refs/heads/release --name web --format json
+```
+
+The same report is the `change_standing` tool (MCP and `POST
+/api/v1/tools/change_standing`). A token bound to an intent sees only that
+intent's changes.

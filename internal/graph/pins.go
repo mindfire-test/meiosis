@@ -85,14 +85,25 @@ func VerifyPins(root string, pins []specv1.ContextPin) []PinCheck {
 	return checks
 }
 
-// localPath maps a pin ref to a file under root, if it is a plain
-// repo-relative path that stays inside root.
-func localPath(root, ref string) (string, bool) {
+// repoPath maps a pin ref to a clean repository-relative path, if it is a plain
+// path that stays inside the repository. URLs, issue ids and anything that
+// escapes the repository are not paths.
+func repoPath(ref string) (string, bool) {
 	if ref == "" || strings.Contains(ref, "://") || strings.HasPrefix(ref, "#") || strings.ContainsRune(ref, '\\') {
 		return "", false
 	}
 	clean := path.Clean(ref)
 	if path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") || clean == "." {
+		return "", false
+	}
+	return clean, true
+}
+
+// localPath maps a pin ref to a file under root, if it is a plain
+// repo-relative path that stays inside root.
+func localPath(root, ref string) (string, bool) {
+	clean, ok := repoPath(ref)
+	if !ok {
 		return "", false
 	}
 	return filepath.Join(root, filepath.FromSlash(clean)), true

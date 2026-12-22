@@ -129,7 +129,8 @@ func Classify(err error) (int, string) {
 		errors.Is(err, identity.ErrWidening), errors.Is(err, identity.ErrNotDelegable), errors.Is(err, identity.ErrSpendCeiling):
 		return http.StatusForbidden, "forbidden"
 	case errors.Is(err, ErrUnknownTool), errors.Is(err, storage.ErrNotFound), errors.Is(err, graph.ErrUnknownIntent),
-		errors.Is(err, graph.ErrUnknownEvidence), errors.Is(err, graph.ErrUnknownOperation), errors.Is(err, graph.ErrUnknownWorld):
+		errors.Is(err, graph.ErrUnknownEvidence), errors.Is(err, graph.ErrUnknownOperation), errors.Is(err, graph.ErrUnknownWorld),
+		errors.Is(err, graph.ErrNoRefUpdates):
 		return http.StatusNotFound, "not_found"
 	case errors.Is(err, ErrIdempotencyConflict), errors.Is(err, graph.ErrImmutable), errors.Is(err, graph.ErrAlreadySuperseded),
 		errors.Is(err, graph.ErrEvidenceSuperseded), errors.Is(err, graph.ErrInactiveAttempt), errors.Is(err, graph.ErrIntentClosed),
@@ -140,7 +141,8 @@ func Classify(err error) (int, string) {
 	if errors.As(err, &rpc) && rpc.code == ErrCodeInvalidParams {
 		return http.StatusBadRequest, "invalid_request"
 	}
-	if errors.Is(err, graph.ErrInvalidParams) || errors.Is(err, graph.ErrPayloadInvalid) || errors.Is(err, graph.ErrUnknownKind) || errors.Is(err, graph.ErrCycle) {
+	if errors.Is(err, graph.ErrInvalidParams) || errors.Is(err, graph.ErrPayloadInvalid) || errors.Is(err, graph.ErrUnknownKind) || errors.Is(err, graph.ErrCycle) ||
+		errors.Is(err, graph.ErrAmbiguousRepo) {
 		return http.StatusUnprocessableEntity, "invalid"
 	}
 	return http.StatusInternalServerError, "internal"

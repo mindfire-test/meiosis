@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: hooks commitlint help all build test test-short acceptance cover fuzz bench lint fmt fmt-check vet tidy tidy-check vectors cross check vuln clean
+.PHONY: hooks commitlint help all build test test-short acceptance cover fuzz bench budget lint fmt fmt-check vet tidy tidy-check vectors cross check vuln clean
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
@@ -39,6 +39,9 @@ fuzz: ## Fuzz the report adapters for 30s
 
 bench: ## Benchmarks (workspace fork, and so on)
 	go test ./internal/graph -run '^$$' -bench . -benchmem
+
+budget: ## Latency budgets (NFR-1.4 change standing), without the race detector
+	go test -count=1 -run 'UnderBudget' -v ./internal/graph
 
 lint: ## golangci-lint
 	$(GOLANGCI_LINT) run

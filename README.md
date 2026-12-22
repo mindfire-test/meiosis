@@ -116,6 +116,7 @@ mei remote add meiosis             # in your git repo: adds the remote and a cre
 git push meiosis main              # recorded with the world hash of the pushed tree
 git push -o intent=int_… meiosis main   # push under a declared intent: its scope is enforced
 mei refs                           # every ref update, its world hash, who pushed it
+mei standing                       # are delivered changes still verified? which push made one stale
 ```
 
 Plain `git clone` and `git fetch` work against the same URL, so the code and its
