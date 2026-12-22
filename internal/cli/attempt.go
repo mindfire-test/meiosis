@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -215,13 +216,7 @@ func renderAttemptReport(w io.Writer, r graph.AttemptReport) error {
 	}
 	p("evidence     %d record(s):\n", len(r.Evidence))
 	for _, e := range r.Evidence {
-		freshness := "fresh"
-		switch {
-		case e.SupersededBy != "":
-			freshness = "SUPERSEDED by " + shortID(e.SupersededBy) + " (not counted)"
-		case !e.Fresh:
-			freshness = "STALE (bound to a different world, not counted)"
-		}
+		freshness := formatSummaryStanding(e)
 		independence := "independent"
 		if !e.Independent {
 			independence = "NOT independent (produced by the author)"
@@ -231,6 +226,46 @@ func renderAttemptReport(w io.Writer, r graph.AttemptReport) error {
 	return nil
 }
 
+func formatSummaryStanding(e graph.EvidenceSummary) string {
+	switch e.Standing {
+	case graph.StandingSuperseded:
+		return "SUPERSEDED by " + shortID(e.SupersededBy) + " (not counted)"
+	case graph.StandingExpired:
+		if e.ExpiresAt != nil {
+			return "EXPIRED at " + e.ExpiresAt.UTC().Format(time.RFC3339) + " (not counted)"
+		}
+		return "EXPIRED (not counted)"
+	case graph.StandingCarried:
+		return "CARRIED (world moved, dependencies unchanged; counted)"
+	case graph.StandingStale:
+		if len(e.Reasons) == 1 && e.Reasons[0].Change == graph.ReasonWorldChanged && e.Reasons[0].Path == "" {
+			return "STALE (not counted): whole world changed (bound to a different world; no footprint)"
+		}
+		if len(e.Reasons) > 0 {
+			return "STALE (not counted): " + formatStandingReasons(e.Reasons, 0)
+		}
+		return "STALE (bound to a different world, not counted)"
+	default:
+		return "fresh"
+	}
+}
+
+func formatStandingReasons(reasons []graph.StandingReason, limit int) string {
+	n := len(reasons)
+	if limit > 0 && n > limit {
+		n = limit
+	}
+	parts := make([]string, n)
+	for i := range n {
+		parts[i] = reasons[i].String()
+	}
+	out := strings.Join(parts, ", ")
+	if limit > 0 && len(reasons) > limit {
+		out += fmt.Sprintf(" and %d more", len(reasons)-limit)
+	}
+	return out
+}
+
 func newEvidenceCommand(settings *Settings) *cobra.Command {
 	evidence := &cobra.Command{
 		Use:   "evidence",
@@ -238,11 +273,17 @@ func newEvidenceCommand(settings *Settings) *cobra.Command {
 	}
 	var (
 		attemptRef string
+		intentID   string
+		kind       string
+		outcome    string
+		producer   string
+		world      string
+		standing   string
 		dbPath     string
 	)
 	list := &cobra.Command{
 		Use:   "list",
-		Short: "List evidence records, oldest first",
+		Short: "List evidence records with their current standing, oldest first",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			store, closeStore, err := openGraph(settings, dbPath)
@@ -252,45 +293,77 @@ func newEvidenceCommand(settings *Settings) *cobra.Command {
 			defer closeStore()
 			ctx := context.Background()
 			attemptID := ""
-			var attempts []specv1.Attempt
-			if attempts, err = store.ListAttempts(ctx, ""); err != nil {
-				return err
-			}
 			if attemptRef != "" {
+				attempts, listErr := store.ListAttempts(ctx, "")
+				if listErr != nil {
+					return listErr
+				}
 				resolved, rErr := resolveAttempt(attempts, attemptRef)
 				if rErr != nil {
 					return rErr
 				}
 				attemptID = resolved.ID
 			}
-			records, err := store.ListEvidence(ctx, attemptID)
+			views, err := store.QueryEvidence(ctx, graph.EvidenceFilter{
+				Attempt:  attemptID,
+				Intent:   intentID,
+				Kind:     kind,
+				Outcome:  outcome,
+				Producer: producer,
+				World:    world,
+				Standing: standing,
+			})
 			if err != nil {
 				return err
 			}
 			if settings.Format == "json" {
-				return writeJSON(cmd.OutOrStdout(), records)
+				return writeJSON(cmd.OutOrStdout(), views)
 			}
-			if len(records) == 0 {
+			if len(views) == 0 {
 				_, err = fmt.Fprintln(cmd.OutOrStdout(), "no evidence")
 				return err
 			}
-			current := map[string]specv1.WorldHash{}
-			for _, a := range attempts {
-				current[a.ID] = a.World
-			}
-			superseded := graph.SupersededBy(records)
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
 			_, _ = fmt.Fprintln(tw, "EVIDENCE\tATTEMPT\tKIND\tOUTCOME\tPRODUCER\tINDEPENDENT\tSTANDING")
-			for _, e := range records {
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%t\t%s\n", shortID(e.ID), shortID(e.Attempt), e.Kind, e.Outcome, e.Producer, e.Independent, evidenceStanding(e, current, superseded))
+			for _, v := range views {
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%t\t%s\n", shortID(v.ID), shortID(v.Attempt), v.Kind, v.Outcome, v.Producer, v.Independent, formatListStanding(v))
 			}
 			return tw.Flush()
 		},
 	}
 	list.Flags().StringVar(&attemptRef, "attempt", "", "only evidence for this attempt (ID or unique prefix)")
+	list.Flags().StringVar(&intentID, "intent", "", "only evidence for this intent")
+	list.Flags().StringVar(&kind, "kind", "", "filter by evidence kind")
+	list.Flags().StringVar(&outcome, "outcome", "", "filter by outcome (pass, fail, inconclusive)")
+	list.Flags().StringVar(&producer, "producer", "", "filter by producer principal")
+	list.Flags().StringVar(&world, "world", "", "filter by world hash or prefix")
+	list.Flags().StringVar(&standing, "standing", "", "filter by standing (counted, fresh, carried, stale, expired, superseded)")
 	list.Flags().StringVar(&dbPath, "db", "", "path to the store database (default: <repo>/.meiosis/meiosisd.db)")
 	evidence.AddCommand(list, newEvidenceSubmitCommand(settings), newEvidenceKindCommand(settings))
 	return evidence
+}
+
+func formatListStanding(v graph.EvidenceView) string {
+	switch graph.Standing(v.Standing) {
+	case graph.StandingFresh:
+		return "fresh (counted)"
+	case graph.StandingCarried:
+		return "carried (counted)"
+	case graph.StandingExpired:
+		return "expired"
+	case graph.StandingSuperseded:
+		return "superseded"
+	case graph.StandingStale:
+		if len(v.Reasons) == 1 && v.Reasons[0].Change == graph.ReasonWorldChanged && v.Reasons[0].Path == "" {
+			return "stale (whole world changed)"
+		}
+		if len(v.Reasons) > 0 {
+			return "stale (" + formatStandingReasons(v.Reasons, 3) + ")"
+		}
+		return "stale"
+	default:
+		return v.Standing
+	}
 }
 
 // repoStatus is the summary printed by `mei status`.
@@ -301,7 +374,10 @@ type repoStatus struct {
 	Evidence struct {
 		Total          int `json:"total"`
 		Counted        int `json:"counted"`
+		Fresh          int `json:"fresh"`
+		Carried        int `json:"carried"`
 		Stale          int `json:"stale"`
+		Expired        int `json:"expired"`
 		Superseded     int `json:"superseded"`
 		NotIndependent int `json:"not_independent"`
 	} `json:"evidence"`
@@ -334,28 +410,35 @@ func newStatusCommand(settings *Settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			assessments, err := store.StandingEngine().EvaluateForAttempts(ctx, evidence, attempts, time.Now().UTC())
+			if err != nil {
+				return err
+			}
 
 			status := repoStatus{Repo: settings.Repo, Intents: len(intents), Attempts: map[string]int{}, AttemptsWithViolations: []string{}}
-			current := map[string]specv1.WorldHash{}
 			for _, a := range attempts {
 				status.Attempts[string(a.Status)]++
-				current[a.ID] = a.World
 				if len(a.ScopeViolations) > 0 {
 					status.AttemptsWithViolations = append(status.AttemptsWithViolations, a.ID)
 				}
 			}
-			status.Evidence.Total = len(evidence)
-			superseded := graph.SupersededBy(evidence)
-			for _, e := range evidence {
-				switch evidenceStanding(e, current, superseded) {
-				case "superseded":
-					status.Evidence.Superseded++
-				case "stale":
-					status.Evidence.Stale++
-				default:
+			status.Evidence.Total = len(assessments)
+			for _, a := range assessments {
+				switch a.Standing {
+				case graph.StandingFresh:
+					status.Evidence.Fresh++
 					status.Evidence.Counted++
+				case graph.StandingCarried:
+					status.Evidence.Carried++
+					status.Evidence.Counted++
+				case graph.StandingExpired:
+					status.Evidence.Expired++
+				case graph.StandingSuperseded:
+					status.Evidence.Superseded++
+				case graph.StandingStale:
+					status.Evidence.Stale++
 				}
-				if !e.Independent {
+				if !a.Evidence.Independent {
 					status.Evidence.NotIndependent++
 				}
 			}
@@ -367,8 +450,15 @@ func newStatusCommand(settings *Settings) *cobra.Command {
 			_, _ = fmt.Fprintf(out, "intents    %d\n", status.Intents)
 			_, _ = fmt.Fprintf(out, "attempts   %d (open %d, merged %d, abandoned %d)\n", len(attempts),
 				status.Attempts["open"], status.Attempts["merged"], status.Attempts["abandoned"])
-			_, _ = fmt.Fprintf(out, "evidence   %d (counted %d, stale %d, superseded %d, not independent %d)\n",
-				status.Evidence.Total, status.Evidence.Counted, status.Evidence.Stale, status.Evidence.Superseded, status.Evidence.NotIndependent)
+			extra := ""
+			if status.Evidence.Carried > 0 {
+				extra += fmt.Sprintf(", carried %d", status.Evidence.Carried)
+			}
+			if status.Evidence.Expired > 0 {
+				extra += fmt.Sprintf(", expired %d", status.Evidence.Expired)
+			}
+			_, _ = fmt.Fprintf(out, "evidence   %d (counted %d, stale %d, superseded %d, not independent %d%s)\n",
+				status.Evidence.Total, status.Evidence.Counted, status.Evidence.Stale, status.Evidence.Superseded, status.Evidence.NotIndependent, extra)
 			if len(status.AttemptsWithViolations) > 0 {
 				_, _ = fmt.Fprintf(out, "scope violations recorded on %d attempt(s):\n", len(status.AttemptsWithViolations))
 				for _, id := range status.AttemptsWithViolations {

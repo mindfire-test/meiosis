@@ -18,11 +18,13 @@ The daemon runs with capability enforcement ON. A call whose arguments object
 lacks a `capability_token` field is rejected. Read the token from
 {{.Token}} (relative to the repo root) and embed it as a JSON object, not a string.
 
-For intent_check_path and evidence_submit the token must also cover the exact
-path/paths you pass. This token's scope — {{.Scope}} — is enforced there and at any
+For intent_check_path and attempt_write the token must also cover the exact
+path you pass. This token's scope — {{.Scope}} — is enforced there and at any
 real write path. If a call is rejected for a path, do not retry: it is out of
 scope by design. Ask the human to issue a wider token with:
     mei intent authorize --issuer human:<you> --allow '<glob>' ...
+For evidence_submit and evidence_ingest, footprint paths declare what your
+evidence depends on and may reference files outside your write scope.
 
 ## Workflow
 
@@ -50,7 +52,8 @@ scope by design. Ask the human to issue a wider token with:
 6. `attempt_status` shows the attempt, its provenance and its evidence, and which
    evidence is still fresh.
 7. `evidence_query` lists evidence on an attempt, filtered by kind, outcome or
-   freshness, without fetching every record.
+   standing (`counted`, `fresh`, `carried`, `stale`, `expired`, `superseded`),
+   with affected paths and invalidation reasons for stale records.
 8. `workspace_fork` starts a new attempt from the current state of one of your
    attempts (instant, whatever its size), to try an alternative. `workspace_diff`
    shows what an attempt changed against its base as a unified diff that
