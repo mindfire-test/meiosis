@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	specv1 "github.com/mindfire-test/meiosis/pkg/spec/v1"
 	"github.com/mindfire-test/meiosis/pkg/storage"
@@ -149,7 +150,8 @@ type EvidenceFilter struct {
 	Producer    string
 	World       string // a prefix of the world hash
 	Independent *bool
-	// Standing is "counted", "stale" or "superseded"; empty matches all.
+	// Standing filters by standing: "counted" (fresh or carried), "fresh",
+	// "carried", "stale", "expired" or "superseded"; empty matches all.
 	Standing string
 }
 
@@ -162,9 +164,16 @@ type EvidenceView struct {
 }
 
 // QueryEvidence returns the evidence matching f, oldest first within each
-// attempt, each with its current standing: counted (fresh and not superseded),
-// stale (bound to a world the attempt has moved past) or superseded.
+// attempt, each with its current standing evaluated by StandingEngine.
 func (s *Store) QueryEvidence(ctx context.Context, f EvidenceFilter) ([]EvidenceView, error) {
+	return s.QueryEvidenceAt(ctx, f, time.Now().UTC())
+}
+
+// QueryEvidenceAt is QueryEvidence evaluated as of now.
+func (s *Store) QueryEvidenceAt(ctx context.Context, f EvidenceFilter, now time.Time) ([]EvidenceView, error) {
+	if err := ValidateStandingFilter(f.Standing); err != nil {
+		return nil, err
+	}
 	attempts, err := s.ListAttempts(ctx, f.Intent)
 	if err != nil {
 		return nil, err
@@ -174,29 +183,47 @@ func (s *Store) QueryEvidence(ctx context.Context, f EvidenceFilter) ([]Evidence
 		if f.Attempt != "" && a.ID != f.Attempt {
 			continue
 		}
-		report, rErr := BuildAttemptReport(ctx, s, a)
+		report, rErr := BuildAttemptReportAt(ctx, s, a, now)
 		if rErr != nil {
 			return nil, rErr
 		}
 		for _, e := range report.Evidence {
-			standing := "counted"
-			switch {
-			case e.SupersededBy != "":
-				standing = "superseded"
-			case !e.Fresh:
-				standing = "stale"
+			standing := string(e.Standing)
+			if !matchesStandingFilter(f.Standing, e) {
+				continue
 			}
 			switch {
 			case f.Kind != "" && e.Kind != f.Kind,
 				f.Outcome != "" && e.Outcome != f.Outcome,
 				f.Producer != "" && e.Producer != f.Producer,
 				f.World != "" && !strings.HasPrefix(e.World, f.World),
-				f.Independent != nil && e.Independent != *f.Independent,
-				f.Standing != "" && standing != f.Standing:
+				f.Independent != nil && e.Independent != *f.Independent:
 				continue
 			}
 			out = append(out, EvidenceView{EvidenceSummary: e, Attempt: a.ID, Intent: a.Intent, Standing: standing})
 		}
 	}
 	return out, nil
+}
+
+// ValidateStandingFilter checks that filter is either empty or one of the
+// supported standing filter values.
+func ValidateStandingFilter(filter string) error {
+	switch filter {
+	case "", "counted", string(StandingFresh), string(StandingCarried), string(StandingStale), string(StandingExpired), string(StandingSuperseded):
+		return nil
+	default:
+		return fmt.Errorf("%w: unknown standing filter %q (want counted, fresh, carried, stale, expired or superseded)", ErrInvalidParams, filter)
+	}
+}
+
+func matchesStandingFilter(filter string, e EvidenceSummary) bool {
+	switch filter {
+	case "":
+		return true
+	case "counted":
+		return e.Counted
+	default:
+		return string(e.Standing) == filter
+	}
 }

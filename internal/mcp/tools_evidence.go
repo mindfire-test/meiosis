@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	specv1 "github.com/mindfire-test/meiosis/pkg/spec/v1"
 
@@ -19,14 +20,15 @@ func evidenceTools() map[string]tool {
 			inputSchema: toolInputSchema(`{
 				"type": "object",
 				"properties": {
-					"attempt":   {"type": "string", "description": "attempt ID the evidence is bound to"},
-					"producer":  {"type": "string", "description": "optional; must equal the authenticated principal"},
-					"world":     {"type": "string", "description": "world hash the evidence was produced against"},
-					"kind":      {"type": "string", "description": "a built-in kind (test-run, coverage, type-check, static-analysis, benchmark, mutation, security-scan, replay-match, human-review) or a registered custom kind (x-NAME)"},
-					"outcome":   {"type": "string", "enum": ["pass", "fail", "inconclusive"]},
-					"payload":   {"type": "object"},
-					"footprint": {"type": "array", "items": {"type": "string"}},
-					"supersedes": {"type": "string", "description": "ID of an earlier record of yours on this attempt that this one corrects"},
+					"attempt":     {"type": "string", "description": "attempt ID the evidence is bound to"},
+					"producer":    {"type": "string", "description": "optional; must equal the authenticated principal"},
+					"world":       {"type": "string", "description": "world hash the evidence was produced against"},
+					"kind":        {"type": "string", "description": "a built-in kind (test-run, coverage, type-check, static-analysis, benchmark, mutation, security-scan, replay-match, human-review) or a registered custom kind (x-NAME)"},
+					"outcome":     {"type": "string", "enum": ["pass", "fail", "inconclusive"]},
+					"payload":     {"type": "object"},
+					"footprint":   {"type": "array", "items": {"type": "string"}},
+					"ttl_seconds": {"type": "integer", "minimum": 1, "description": "optional time-to-live in seconds after which the evidence expires regardless of footprint"},
+					"supersedes":  {"type": "string", "description": "ID of an earlier record of yours on this attempt that this one corrects"},
 					` + mcpCapabilityTokenProperty + `
 				},
 				"required": ["attempt", "world", "kind", "outcome", "payload", "capability_token"]
@@ -45,6 +47,7 @@ func evidenceTools() map[string]tool {
 					"min_line_coverage": {"type": "number", "description": "coverage reports only: percent of lines required to pass; without it coverage is recorded as inconclusive"},
 					"world":             {"type": "string", "description": "64-hex world hash; default: the attempt's current world"},
 					"footprint":         {"type": "array", "items": {"type": "string"}},
+					"ttl_seconds":       {"type": "integer", "minimum": 1, "description": "optional time-to-live in seconds after which the evidence expires regardless of footprint"},
 					"supersedes":        {"type": "string", "description": "ID of an earlier record of yours on this attempt that this one corrects"},
 					` + mcpCapabilityTokenProperty + `
 				},
@@ -53,7 +56,7 @@ func evidenceTools() map[string]tool {
 			handler: handleEvidenceIngest,
 		},
 		"evidence_query": {
-			description: "Query the evidence recorded on attempts, with each record's current standing: counted (fresh and not superseded), stale (bound to a world the attempt has moved past) or superseded. A token bound to one intent sees only that intent's evidence.",
+			description: "Query the evidence recorded on attempts, with each record's current standing: fresh (bound to the current world), carried (world moved, dependencies unchanged), stale (dependencies changed or whole-world bound to an older world), expired (past TTL) or superseded. Filter standing=\"counted\" matches fresh and carried. A token bound to one intent sees only that intent's evidence.",
 			inputSchema: toolInputSchema(`{
 				"type": "object",
 				"properties": {
@@ -63,7 +66,7 @@ func evidenceTools() map[string]tool {
 					"producer":    {"type": "string"},
 					"world":       {"type": "string", "description": "a world hash or a prefix of one"},
 					"independent": {"type": "boolean"},
-					"standing":    {"type": "string", "enum": ["counted", "stale", "superseded"]},
+					"standing":    {"type": "string", "enum": ["counted", "fresh", "carried", "stale", "expired", "superseded"]},
 					` + mcpCapabilityTokenProperty + `
 				},
 				"required": ["capability_token"]
@@ -81,33 +84,34 @@ type evidenceSubmitArgs struct {
 	Outcome    specv1.EvidenceOutcome `json:"outcome"`
 	Payload    json.RawMessage        `json:"payload"`
 	Footprint  []string               `json:"footprint,omitempty"`
+	TTLSeconds *int64                 `json:"ttl_seconds,omitempty"`
 	Supersedes string                 `json:"supersedes,omitempty"`
 }
 
 // authorizeEvidence verifies the call's capability token and that it may act on
-// the attempt's intent. Evidence with no footprint touches no specific path, so
-// only the token itself is verified; evidence with one authorizes each path it
-// claims to have touched.
-func authorizeEvidence(ctx context.Context, s *Server, raw json.RawMessage, tool, attemptID string, footprint []string) (specv1.CapabilityToken, specv1.Attempt, error) {
-	var (
-		token specv1.CapabilityToken
-		err   error
-	)
-	if len(footprint) == 0 {
-		if token, err = s.requireCapabilityToken(raw, ""); err != nil {
-			return token, specv1.Attempt{}, err
-		}
-	}
-	for _, path := range footprint {
-		if token, err = s.requireCapabilityToken(raw, path); err != nil {
-			return token, specv1.Attempt{}, err
-		}
+// the attempt's intent. Footprint entries describe what the evidence depends on
+// rather than what the agent wrote, so they are validated by ParseFootprint
+// rather than constrained to the token's write scope.
+func authorizeEvidence(ctx context.Context, s *Server, raw json.RawMessage, tool, attemptID string) (specv1.CapabilityToken, specv1.Attempt, error) {
+	token, err := s.requireCapabilityToken(raw, "")
+	if err != nil {
+		return token, specv1.Attempt{}, err
 	}
 	attempt, err := s.Graph.GetAttempt(ctx, attemptID)
 	if err != nil {
 		return token, specv1.Attempt{}, fmt.Errorf("%s: attempt %q: %w", tool, attemptID, err)
 	}
 	return token, attempt, s.checkIntent(token, attempt.Intent)
+}
+
+func expiryFromTTL(tool string, ttlSeconds *int64) (time.Time, error) {
+	if ttlSeconds == nil {
+		return time.Time{}, nil
+	}
+	if *ttlSeconds < 1 {
+		return time.Time{}, &rpcError{code: ErrCodeInvalidParams, message: tool + ": ttl_seconds must be at least 1"}
+	}
+	return time.Now().UTC().Add(time.Duration(*ttlSeconds) * time.Second), nil
 }
 
 func handleEvidenceSubmit(ctx context.Context, s *Server, raw json.RawMessage) (any, error) {
@@ -119,7 +123,11 @@ func handleEvidenceSubmit(ctx context.Context, s *Server, raw json.RawMessage) (
 	if err != nil {
 		return nil, &rpcError{code: ErrCodeInvalidParams, message: "evidence_submit: " + err.Error()}
 	}
-	token, attempt, err := authorizeEvidence(ctx, s, raw, "evidence_submit", args.Attempt, args.Footprint)
+	expiresAt, err := expiryFromTTL("evidence_submit", args.TTLSeconds)
+	if err != nil {
+		return nil, err
+	}
+	token, attempt, err := authorizeEvidence(ctx, s, raw, "evidence_submit", args.Attempt)
 	if err != nil {
 		return nil, err
 	}
@@ -140,6 +148,7 @@ func handleEvidenceSubmit(ctx context.Context, s *Server, raw json.RawMessage) (
 		Outcome:    args.Outcome,
 		Payload:    args.Payload,
 		Footprint:  args.Footprint,
+		ExpiresAt:  expiresAt,
 		Supersedes: args.Supersedes,
 	}, s.Key)
 	if err != nil {
@@ -159,6 +168,7 @@ type evidenceIngestArgs struct {
 	MinLineCoverage *float64            `json:"min_line_coverage,omitempty"`
 	World           string              `json:"world,omitempty"`
 	Footprint       []string            `json:"footprint,omitempty"`
+	TTLSeconds      *int64              `json:"ttl_seconds,omitempty"`
 	Supersedes      string              `json:"supersedes,omitempty"`
 }
 
@@ -167,7 +177,11 @@ func handleEvidenceIngest(ctx context.Context, s *Server, raw json.RawMessage) (
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return nil, &rpcError{code: ErrCodeInvalidParams, message: "evidence_ingest: " + err.Error()}
 	}
-	token, attempt, err := authorizeEvidence(ctx, s, raw, "evidence_ingest", args.Attempt, args.Footprint)
+	expiresAt, err := expiryFromTTL("evidence_ingest", args.TTLSeconds)
+	if err != nil {
+		return nil, err
+	}
+	token, attempt, err := authorizeEvidence(ctx, s, raw, "evidence_ingest", args.Attempt)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +204,7 @@ func handleEvidenceIngest(ctx context.Context, s *Server, raw json.RawMessage) (
 	record, parsed, err := evidence.Ingest(ctx, s.Graph, evidence.IngestParams{
 		Attempt: args.Attempt, Producer: s.Principal, World: world, Format: format,
 		Options:   evidence.Options{Kind: args.Kind, MinLineCoverage: args.MinLineCoverage},
-		Footprint: args.Footprint, Supersedes: args.Supersedes,
+		Footprint: args.Footprint, ExpiresAt: expiresAt, Supersedes: args.Supersedes,
 	}, s.Key, []byte(args.Report))
 	if err != nil {
 		return nil, fmt.Errorf("evidence_ingest: %w", err)

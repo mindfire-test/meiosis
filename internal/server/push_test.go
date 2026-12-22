@@ -3,12 +3,15 @@ package server_test
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mindfire-test/meiosis/internal/graph"
 	"github.com/mindfire-test/meiosis/internal/identity"
 	"github.com/mindfire-test/meiosis/pkg/crypto"
 	specv1 "github.com/mindfire-test/meiosis/pkg/spec/v1"
@@ -388,6 +391,119 @@ func TestPushedWorldsPersistManifestsAndDiffWorlds(t *testing.T) {
 	}
 	if byPath["a.txt"] != "modified" || byPath["b.txt"] != "deleted" || byPath["c.txt"] != "added" {
 		t.Fatalf("DiffWorlds = %+v", diff.Changes)
+	}
+}
+
+func TestStandingEngineTracksEvidenceAcrossPushedWorlds(t *testing.T) {
+	e := newEnv(t, options{unauthenticated: true})
+	w := e.workdir()
+	w.write("keep.txt", "stable\n")
+	w.write("dep.txt", "v1\n")
+	w.commit("init")
+	w.git("remote", "add", "origin", e.repoURL)
+	if out, err := w.push("", "origin", "main"); err != nil {
+		t.Fatalf("first push: %v\n%s", err, out)
+	}
+
+	ctx := context.Background()
+	store := e.store
+	updates := e.refUpdates()
+	if len(updates) != 1 {
+		t.Fatalf("ref updates after push 1 = %d, want 1", len(updates))
+	}
+	u1 := updates[0]
+
+	signer, err := crypto.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	att1, err := store.OpenAttempt(ctx, graph.OpenAttemptParams{
+		Intent: u1.Intent,
+		Author: "agent:coder",
+	}, signer.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := json.RawMessage(`{"ok":true}`)
+
+	evCarried, err := store.SubmitEvidence(ctx, graph.SubmitEvidenceParams{
+		Attempt:   att1.ID,
+		World:     u1.World,
+		Kind:      specv1.EvidenceKindTypeCheck,
+		Producer:  "agent:ci",
+		Outcome:   specv1.EvidenceOutcomePass,
+		Footprint: []string{"keep.txt"},
+		Payload:   payload,
+	}, signer.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evStale, err := store.SubmitEvidence(ctx, graph.SubmitEvidenceParams{
+		Attempt:   att1.ID,
+		World:     u1.World,
+		Kind:      specv1.EvidenceKindTestRun,
+		Producer:  "agent:ci",
+		Outcome:   specv1.EvidenceOutcomePass,
+		Footprint: []string{"dep.txt"},
+		Payload:   payload,
+	}, signer.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evWhole, err := store.SubmitEvidence(ctx, graph.SubmitEvidenceParams{
+		Attempt:  att1.ID,
+		World:    u1.World,
+		Kind:     specv1.EvidenceKindSecurityScan,
+		Producer: "agent:ci",
+		Outcome:  specv1.EvidenceOutcomePass,
+		Payload:  payload,
+	}, signer.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Second git push changes only dep.txt, keeping keep.txt untouched.
+	w.write("dep.txt", "v2\n")
+	w.commit("change dep")
+	if out, pushErr := w.push("", "origin", "main"); pushErr != nil {
+		t.Fatalf("second push: %v\n%s", pushErr, out)
+	}
+
+	updates = e.refUpdates()
+	if len(updates) != 2 {
+		t.Fatalf("ref updates after push 2 = %d, want 2", len(updates))
+	}
+	world2 := updates[1].World
+	now := time.Now().UTC()
+
+	gotCarried, err := store.StandingEngine().EvaluateAt(ctx, evCarried, "", world2, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotCarried.Standing != graph.StandingCarried || len(gotCarried.Reasons) != 0 {
+		t.Fatalf("evCarried = %+v, want carried with no reasons", gotCarried)
+	}
+
+	gotStale, err := store.StandingEngine().EvaluateAt(ctx, evStale, "", world2, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotStale.Standing != graph.StandingStale {
+		t.Fatalf("evStale standing = %s, want stale (reasons=%v)", gotStale.Standing, gotStale.Reasons)
+	}
+	if len(gotStale.Reasons) != 1 || gotStale.Reasons[0].Path != "dep.txt" || gotStale.Reasons[0].Change != "modified" {
+		t.Fatalf("evStale reasons = %+v, want [{dep.txt modified}]", gotStale.Reasons)
+	}
+
+	gotWhole, err := store.StandingEngine().EvaluateAt(ctx, evWhole, "", world2, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotWhole.Standing != graph.StandingStale {
+		t.Fatalf("evWhole standing = %s, want stale (reasons=%v)", gotWhole.Standing, gotWhole.Reasons)
+	}
+	if len(gotWhole.Reasons) != 1 || gotWhole.Reasons[0].Change != graph.ReasonWorldChanged {
+		t.Fatalf("evWhole reasons = %+v, want [{Change:%q}]", gotWhole.Reasons, graph.ReasonWorldChanged)
 	}
 }
 

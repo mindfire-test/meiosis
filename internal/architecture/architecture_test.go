@@ -45,6 +45,10 @@ var forbidden = map[string][]string{
 	"internal/daemon":     {"internal/cli", "internal/server", "internal/pushhook"},
 	"internal/repoconfig": {"internal/...", "pkg/..."},
 
+	// Policy is a pure decision layer: plain input in, decision out. It reaches
+	// into nothing, so a decision can be replayed from the input alone.
+	"internal/policy": {"internal/...", "pkg/..."},
+
 	// Entry points are thin: they call one internal package and nothing else.
 	"cmd/mei":      {"internal/graph", "internal/identity", "internal/mcp", "internal/server", "internal/evidence", "internal/daemon", "pkg/..."},
 	"cmd/meiosisd": {"internal/graph", "internal/identity", "internal/mcp", "internal/server", "internal/evidence", "internal/cli", "pkg/..."},
@@ -137,7 +141,7 @@ func TestStorageBackendIsOnlyImportedByCompositionRoots(t *testing.T) {
 func TestNoHTTPClientInDomainPackages(t *testing.T) {
 	for _, p := range listPackages(t) {
 		rel := strings.TrimPrefix(p.ImportPath, module)
-		if !strings.HasPrefix(rel, "internal/graph") && !strings.HasPrefix(rel, "internal/identity") && !strings.HasPrefix(rel, "internal/scope") && !strings.HasPrefix(rel, "pkg/spec") {
+		if !strings.HasPrefix(rel, "internal/graph") && !strings.HasPrefix(rel, "internal/identity") && !strings.HasPrefix(rel, "internal/scope") && !strings.HasPrefix(rel, "internal/policy") && !strings.HasPrefix(rel, "pkg/spec") {
 			continue
 		}
 		for _, imp := range p.Imports {

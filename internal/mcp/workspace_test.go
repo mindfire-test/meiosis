@@ -3,6 +3,7 @@ package mcp
 import (
 	"strings"
 	"testing"
+	"time"
 
 	specv1 "github.com/mindfire-test/meiosis/pkg/spec/v1"
 )
@@ -248,5 +249,176 @@ func TestNewToolsHonourTokensAndIntentBinding(t *testing.T) {
 	}
 	if !ops["workspace_fork"] || !ops["workspace_undo"] || !ops["attempt_write"] {
 		t.Fatalf("recorded ops = %v, want workspace_fork, attempt_write and workspace_undo", ops)
+	}
+}
+
+func TestEvidenceQueryCarriedExpiredSupersededAndReasons(t *testing.T) {
+	s := newTestServer(t)
+	_, a := openWithFiles(t, s, nil, map[string]string{
+		"pkg/a.go": "package a\n",
+		"pkg/b.go": "package b\n",
+	})
+	w1 := mustCall(t, s, "attempt_commit", map[string]any{"attempt": a})["world"].(string)
+
+	// Invalid ttl_seconds should be rejected.
+	if _, errText := call(t, s, "evidence_submit", map[string]any{
+		"attempt":     a,
+		"world":       w1,
+		"kind":        "test-run",
+		"outcome":     "pass",
+		"ttl_seconds": 0,
+	}); errText == "" {
+		t.Fatal("ttl_seconds=0 unexpectedly succeeded")
+	}
+
+	// Carried record: depends only on pkg/a.go.
+	evCarried := mustCall(t, s, "evidence_submit", map[string]any{
+		"attempt":   a,
+		"world":     w1,
+		"kind":      "type-check",
+		"outcome":   "pass",
+		"footprint": []string{"pkg/a.go"},
+		"payload":   map[string]any{"ok": true},
+	})["id"].(string)
+
+	// Stale record by footprint match: depends on pkg/b.go.
+	evStale := mustCall(t, s, "evidence_submit", map[string]any{
+		"attempt":   a,
+		"world":     w1,
+		"kind":      "static-analysis",
+		"outcome":   "pass",
+		"footprint": []string{"pkg/b.go"},
+		"payload":   map[string]any{"ok": true},
+	})["id"].(string)
+
+	// Stale record by empty (whole-world) footprint.
+	evWhole := mustCall(t, s, "evidence_submit", map[string]any{
+		"attempt": a,
+		"world":   w1,
+		"kind":    "security-scan",
+		"outcome": "pass",
+		"payload": map[string]any{"ok": true},
+	})["id"].(string)
+
+	// Expired record: 1s TTL, unrelated footprint pkg/a.go.
+	evExpired := mustCall(t, s, "evidence_submit", map[string]any{
+		"attempt":     a,
+		"world":       w1,
+		"kind":        "benchmark",
+		"outcome":     "pass",
+		"footprint":   []string{"pkg/a.go"},
+		"ttl_seconds": 1,
+		"payload":     map[string]any{"ok": true},
+	})["id"].(string)
+	ttlDeadline := time.Now().Add(1200 * time.Millisecond)
+
+	// Superseded record on w1.
+	evOld := mustCall(t, s, "evidence_submit", map[string]any{
+		"attempt":   a,
+		"world":     w1,
+		"kind":      "test-run",
+		"outcome":   "pass",
+		"footprint": []string{"pkg/a.go"},
+		"payload":   map[string]any{"ok": true},
+	})["id"].(string)
+
+	// Update only pkg/b.go and commit w2.
+	call(t, s, "attempt_write", map[string]any{
+		"attempt": a,
+		"path":    "pkg/b.go",
+		"content": "package b // changed\n",
+	})
+	w2 := mustCall(t, s, "attempt_commit", map[string]any{"attempt": a})["world"].(string)
+
+	// Fresh record on w2 superseding evOld.
+	evFresh := mustCall(t, s, "evidence_submit", map[string]any{
+		"attempt":    a,
+		"world":      w2,
+		"kind":       "test-run",
+		"outcome":    "pass",
+		"footprint":  []string{"pkg/**"},
+		"supersedes": evOld,
+		"payload":    map[string]any{"ok": true},
+	})["id"].(string)
+
+	if wait := time.Until(ttlDeadline); wait > 0 {
+		time.Sleep(wait)
+	}
+
+	queryIDs := func(standing string) []map[string]any {
+		t.Helper()
+		res := mustCall(t, s, "evidence_query", map[string]any{
+			"attempt":  a,
+			"standing": standing,
+		})
+		raw := res["evidence"].([]any)
+		out := make([]map[string]any, 0, len(raw))
+		for _, item := range raw {
+			out = append(out, item.(map[string]any))
+		}
+		return out
+	}
+	assertHasID := func(standing, wantID string) map[string]any {
+		t.Helper()
+		items := queryIDs(standing)
+		for _, item := range items {
+			if item["id"] == wantID {
+				return item
+			}
+		}
+		t.Fatalf("standing=%q missing %q in %v", standing, wantID, items)
+		return nil
+	}
+
+	freshRow := assertHasID("fresh", evFresh)
+	if freshRow["standing"] != "fresh" || freshRow["counted"] != true || freshRow["carried"] == true {
+		t.Fatalf("unexpected fresh row: %+v", freshRow)
+	}
+
+	carriedRow := assertHasID("carried", evCarried)
+	if carriedRow["standing"] != "carried" || carriedRow["counted"] != true || carriedRow["carried"] != true {
+		t.Fatalf("unexpected carried row: %+v", carriedRow)
+	}
+
+	countedRows := queryIDs("counted")
+	if len(countedRows) != 2 {
+		t.Fatalf("counted rows len = %d, want 2: %+v", len(countedRows), countedRows)
+	}
+
+	stalePathRow := assertHasID("stale", evStale)
+	stalePathReasons, _ := stalePathRow["reasons"].([]any)
+	if len(stalePathReasons) != 1 {
+		t.Fatalf("stale row %s reasons = %v, want 1 reason", evStale, stalePathRow["reasons"])
+	}
+	rPath := stalePathReasons[0].(map[string]any)
+	if rPath["path"] != "pkg/b.go" || rPath["change"] != "modified" {
+		t.Fatalf("stale row %s reason = %v, want {pkg/b.go modified}", evStale, rPath)
+	}
+
+	staleWholeRow := assertHasID("stale", evWhole)
+	staleWholeReasons, _ := staleWholeRow["reasons"].([]any)
+	if len(staleWholeReasons) != 1 {
+		t.Fatalf("stale row %s reasons = %v, want 1 reason", evWhole, staleWholeRow["reasons"])
+	}
+	rWhole := staleWholeReasons[0].(map[string]any)
+	if rWhole["change"] != "world" {
+		t.Fatalf("stale row %s reason = %v, want {change: world}", evWhole, rWhole)
+	}
+
+	expiredRow := assertHasID("expired", evExpired)
+	if expiredRow["counted"] == true {
+		t.Fatalf("expired row counted = true: %+v", expiredRow)
+	}
+
+	supersededRow := assertHasID("superseded", evOld)
+	if supersededRow["counted"] == true {
+		t.Fatalf("superseded row counted = true: %+v", supersededRow)
+	}
+
+	if _, errText := call(t, s, "evidence_query", map[string]any{
+		"attempt":  a,
+		"standing": "not-a-standing",
+	}); !strings.Contains(errText, "unknown standing filter") {
+		t.Fatalf("invalid standing filter error = %q, want unknown standing filter", errText)
 	}
 }

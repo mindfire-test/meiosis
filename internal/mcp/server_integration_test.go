@@ -92,8 +92,8 @@ func TestServerServesAgentSessionOverStdio(t *testing.T) {
 	listResp := client.call(t, 2, "tools/list", "")
 	listResult := listResp["result"].(map[string]any)
 	tools, _ := listResult["tools"].([]any)
-	if len(tools) != 19 {
-		t.Fatalf("tools/list returned %d tools, want 19", len(tools))
+	if len(tools) != 24 {
+		t.Fatalf("tools/list returned %d tools, want 24", len(tools))
 	}
 
 	createResp := client.call(t, 3, "tools/call", `{"name":"intent_create","arguments":{"repo":"github.com/example/repo","title":"Add feature","goal":"Implement it","acceptance":[{"text":"tests pass"}],"scope":{"allow":["internal/auth/**"],"mode":"enforce"}}}`)

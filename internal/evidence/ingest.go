@@ -39,6 +39,10 @@ func Ingest(ctx context.Context, store *graph.Store, p IngestParams, key ed25519
 	if store == nil {
 		return specv1.Evidence{}, Report{}, errors.New("evidence graph store must not be nil")
 	}
+	callerFootprint, fpErr := specv1.ParseFootprint(p.Footprint)
+	if fpErr != nil {
+		return specv1.Evidence{}, Report{}, fmt.Errorf("%w: %w", graph.ErrInvalidParams, fpErr)
+	}
 	format := p.Format
 	if format == "" {
 		detected, err := Detect(report)
@@ -54,9 +58,9 @@ func Ingest(ctx context.Context, store *graph.Store, p IngestParams, key ed25519
 	if parsed.Footprint, err = checkInWorld(ctx, store, p.World, parsed.Footprint); err != nil {
 		return specv1.Evidence{}, Report{}, err
 	}
-	footprint := p.Footprint
-	if len(parsed.Footprint) > 0 && len(p.Footprint)+len(parsed.Footprint) <= specv1.MaxFootprintEntries {
-		footprint = append(append([]string{}, p.Footprint...), parsed.Footprint...)
+	footprint := callerFootprint
+	if len(parsed.Footprint) > 0 && len(callerFootprint)+len(parsed.Footprint) <= specv1.MaxFootprintEntries {
+		footprint = append(append([]string{}, callerFootprint...), parsed.Footprint...)
 	}
 	evidence, err := store.SubmitEvidence(ctx, graph.SubmitEvidenceParams{
 		Attempt:    p.Attempt,

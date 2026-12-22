@@ -347,15 +347,3 @@ name such as x-NAME-v2.`,
 	kind.AddCommand(register, list)
 	return kind
 }
-
-// evidenceStanding classifies a record for listings: superseded takes
-// precedence, then stale (bound to a world the attempt has moved past), else counted.
-func evidenceStanding(e specv1.Evidence, current map[string]specv1.WorldHash, superseded map[string]string) string {
-	switch {
-	case superseded[e.ID] != "":
-		return "superseded"
-	case current[e.Attempt] != e.World:
-		return "stale"
-	}
-	return "counted"
-}

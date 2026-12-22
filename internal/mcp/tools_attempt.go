@@ -69,7 +69,7 @@ func attemptTools() map[string]tool {
 			handler: handleAttemptCommit,
 		},
 		"attempt_status": {
-			description: "Show an attempt: its world, scope violations, provenance, workspace files and evidence with freshness.",
+			description: "Show an attempt: its world, scope violations, provenance, workspace files and evidence with standing, affected paths and invalidation reasons.",
 			inputSchema: toolInputSchema(`{
 				"type": "object",
 				"properties": {
