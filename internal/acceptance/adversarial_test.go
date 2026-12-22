@@ -383,7 +383,12 @@ func TestAdversarial_EvidenceStandingConsistentAcrossCLIAndMCPWithCrossScopeFoot
 // ---- rows that belong to later milestones ------------------------------------
 
 func TestAdversarial_PolicyFileThatFailsToCompile(t *testing.T) {
-	t.Skip("M2: needs the Rego policy engine (FR-5.3, PR-2). Expected: all merges blocked, not defaulted open.")
+	// Fail-closed behaviour for a broken engine is covered by
+	// internal/policy.TestEvaluateFailsClosed and
+	// internal/graph.TestEvaluateMergeFailsClosedOnBrokenPolicy. Loading and
+	// compiling .rego files is issue #73; until then there is no policy file
+	// the CLI can break on purpose.
+	t.Skip("M2: needs the Rego policy engine (FR-5.3, PR-2, issue #73). Builtin fail-closed is covered by unit tests.")
 }
 
 func TestAdversarial_TwoAttemptsCleanTextMergeIncompatibleSignature(t *testing.T) {
@@ -391,7 +396,26 @@ func TestAdversarial_TwoAttemptsCleanTextMergeIncompatibleSignature(t *testing.T
 }
 
 func TestAdversarial_MergeGateRefusesNonIndependentEvidence(t *testing.T) {
-	t.Skip("M2: needs the policy gate (FR-4.5, FR-5.4). M1 records independence truthfully; see TestAdversarial_AgentSubmitsEvidenceForAWorldItAuthored.")
+	p := newProject(t)
+	intent := p.declare("Work", "--files", "src/**")
+	a := p.startAgent()
+	attempt := a.must("attempt_open", map[string]any{"intent": intent})["id"].(string)
+	a.must("attempt_write", map[string]any{"attempt": attempt, "path": "src/a.go", "content": "package a"})
+	a.must("attempt_commit", map[string]any{"attempt": attempt})
+	// The agent grades its own homework: evidence is recorded, but not independent.
+	own := a.must("evidence_ingest", map[string]any{"attempt": attempt, "report": junitPass})["evidence"].(map[string]any)
+	if own["independent"] == true {
+		t.Fatal("evidence the author produced was marked independent")
+	}
+
+	out := p.mei("merge", "request", attempt)
+	if !strings.Contains(out, "decision   escalate") {
+		t.Fatalf("merge with only author-produced evidence must escalate, got:\n%s", out)
+	}
+	why := p.mei("merge", "why", attempt)
+	if !strings.Contains(why, "escalate") {
+		t.Fatalf("merge why should show escalate:\n%s", why)
+	}
 }
 
 func TestAdversarial_AuditLogOrderingRejectsBackdatedEvidence(t *testing.T) {

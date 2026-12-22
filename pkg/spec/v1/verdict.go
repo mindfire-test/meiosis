@@ -26,6 +26,7 @@ type Risk struct {
 // Verdict is a signed decision about whether an attempt may merge. See spec/v1/verdict.md.
 type Verdict struct {
 	Attempt    string          `json:"attempt"`
+	World      *WorldHash      `json:"world,omitempty"`
 	Decision   VerdictDecision `json:"decision"`
 	DecidedBy  string          `json:"decided_by"`
 	PolicyRef  string          `json:"policy_ref"`
@@ -43,6 +44,9 @@ func (v Verdict) Validate() error {
 		return ErrInvalidVerdict
 	}
 	if v.Decision != VerdictDecisionMerge && v.Decision != VerdictDecisionReject && v.Decision != VerdictDecisionEscalate {
+		return ErrInvalidVerdict
+	}
+	if v.World != nil && v.World.Validate() != nil {
 		return ErrInvalidVerdict
 	}
 	if v.Risk.BlastRadius < 0 || v.Risk.IncidentDensity < 0 || v.Risk.IncidentDensity > 1 {

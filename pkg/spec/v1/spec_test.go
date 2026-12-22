@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -31,6 +32,15 @@ func TestVerdictValidate(t *testing.T) {
 	}
 	if err := (Verdict{Attempt: validAttemptID(), Decision: "bad", DecidedBy: "human:lakin", PolicyRef: "p", PolicyIn: json.RawMessage(`{}`), Rationale: "r", DecidedAt: time.Unix(1, 0), Signature: "s"}).Validate(); err == nil {
 		t.Fatal("Validate() expected error")
+	}
+	world := MustParseWorldHash(strings.Repeat("ab", 32))
+	bound := Verdict{Attempt: validAttemptID(), World: &world, Decision: VerdictDecisionMerge, DecidedBy: "human:lakin", PolicyRef: "p", PolicyIn: json.RawMessage(`{}`), Rationale: "r", DecidedAt: time.Unix(1, 0), Signature: "s"}
+	if err := bound.Validate(); err != nil {
+		t.Fatalf("a verdict bound to a world: %v", err)
+	}
+	bound.World = &WorldHash{}
+	if err := bound.Validate(); err == nil {
+		t.Fatal("a verdict bound to the zero world validated")
 	}
 }
 
