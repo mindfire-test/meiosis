@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 
 	"github.com/spf13/viper"
 )
@@ -67,4 +69,39 @@ func SecretsMode(dir string) string {
 		return mode
 	}
 	return "warn"
+}
+
+// ProtectedRefs returns the Git refs that require a merge verdict before a
+// push is accepted (issue #75). The config key is `protect`, a list of full
+// ref names such as refs/heads/main. Missing or empty means nothing is
+// protected: protection is opt-in (docs/plan-m2.md).
+func ProtectedRefs(dir string) []string {
+	cfg := viper.New()
+	cfg.SetConfigFile(filepath.Join(dir, "config.yaml"))
+	if err := cfg.ReadInConfig(); err != nil {
+		return nil
+	}
+	raw := cfg.GetStringSlice("protect")
+	out := make([]string, 0, len(raw))
+	seen := map[string]bool{}
+	for _, ref := range raw {
+		ref = filepath.ToSlash(strings.TrimSpace(ref))
+		if ref == "" || seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		out = append(out, ref)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// IsProtected reports whether ref is in the repository's protect list.
+func IsProtected(dir, ref string) bool {
+	for _, p := range ProtectedRefs(dir) {
+		if p == ref {
+			return true
+		}
+	}
+	return false
 }
