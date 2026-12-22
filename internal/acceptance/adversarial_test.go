@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -274,6 +275,109 @@ func (p *project) evidenceJSON(attempt string) []map[string]any {
 		p.t.Fatal(err)
 	}
 	return records
+}
+
+func TestAdversarial_EvidenceStandingConsistentAcrossCLIAndMCPWithCrossScopeFootprints(t *testing.T) {
+	p := newProject(t, "--allow", "src/**", "--deny", "src/secret/**")
+	intent := p.declare("Allow warn-mode dependency changes for test", "--files", "src/**", "--mode", "warn")
+	a := p.startAgent()
+
+	opened := a.must("attempt_open", map[string]any{"intent": intent})
+	attempt := opened["id"].(string)
+
+	// Token write scope still blocks attempt_write outside src/** even though
+	// the intent itself is warn-mode.
+	if _, msg := a.call("attempt_write", map[string]any{
+		"attempt": attempt, "path": "pkg/dep.go", "content": "package pkg\n",
+	}); !strings.Contains(msg, "does not permit this path") || !strings.Contains(msg, "pkg/dep.go") {
+		t.Fatalf("narrow token allowed out-of-scope write: %q", msg)
+	}
+
+	// Commit initial in-scope work and submit evidence whose dependency
+	// footprint references pkg/dep.go (outside the agent's write scope).
+	a.must("attempt_write", map[string]any{"attempt": attempt, "path": "src/app.go", "content": "package src // v1\n"})
+	a.must("attempt_write", map[string]any{"attempt": attempt, "path": "src/unrelated.go", "content": "package src // u1\n"})
+	w1 := a.must("attempt_commit", map[string]any{"attempt": attempt})["world"].(string)
+
+	evCarried := a.must("evidence_submit", map[string]any{
+		"attempt": attempt, "world": w1, "kind": "type-check", "outcome": "pass",
+		"footprint": []string{"pkg/dep.go", "src/app.go"},
+		"payload":   map[string]any{"ok": true},
+	})["id"].(string)
+
+	evStale := a.must("evidence_submit", map[string]any{
+		"attempt": attempt, "world": w1, "kind": "static-analysis", "outcome": "pass",
+		"footprint": []string{"src/unrelated.go"},
+		"payload":   map[string]any{"ok": true},
+	})["id"].(string)
+
+	// Invalid footprint syntax is rejected.
+	if _, msg := a.call("evidence_submit", map[string]any{
+		"attempt": attempt, "world": w1, "kind": "test-run", "outcome": "pass",
+		"footprint": []string{"../escape.go"},
+		"payload":   map[string]any{"tests": 1},
+	}); !strings.Contains(msg, "invalid footprint") {
+		t.Fatalf("invalid footprint was accepted: %q", msg)
+	}
+
+	// Modify only src/unrelated.go so evCarried remains carried while evStale
+	// goes stale with affected path src/unrelated.go.
+	a.must("attempt_write", map[string]any{"attempt": attempt, "path": "src/unrelated.go", "content": "package src // u2\n"})
+	w2 := a.must("attempt_commit", map[string]any{"attempt": attempt})["world"].(string)
+	p.write("junit.xml", junitPass)
+	evFresh := p.mei("evidence", "submit", "--attempt", attempt, "--from", "junit.xml", "--footprint", "src/**", "--format", "json")
+	var subOut struct {
+		Evidence struct {
+			ID string `json:"id"`
+		} `json:"evidence"`
+	}
+	if err := json.Unmarshal([]byte(evFresh), &subOut); err != nil {
+		t.Fatal(err)
+	}
+	_ = w2
+
+	// Compare MCP evidence_query, CLI `evidence list --format json`, and CLI `attempt show --format json`.
+	mcpAll := a.must("evidence_query", map[string]any{"attempt": attempt})["evidence"].([]any)
+	cliList := p.evidenceJSON(attempt)
+	var showReport struct {
+		Evidence []map[string]any `json:"evidence"`
+	}
+	if err := json.Unmarshal([]byte(p.mei("attempt", "show", attempt, "--format", "json")), &showReport); err != nil {
+		t.Fatal(err)
+	}
+	if len(mcpAll) != 3 || len(cliList) != 3 || len(showReport.Evidence) != 3 {
+		t.Fatalf("counts mismatch: mcp=%d list=%d show=%d", len(mcpAll), len(cliList), len(showReport.Evidence))
+	}
+	for i := range cliList {
+		m := mcpAll[i].(map[string]any)
+		c := cliList[i]
+		s := showReport.Evidence[i]
+		if m["id"] != c["id"] || c["id"] != s["id"] ||
+			m["standing"] != c["standing"] || c["standing"] != s["standing"] ||
+			m["counted"] != c["counted"] || c["counted"] != s["counted"] ||
+			!reflect.DeepEqual(m["reasons"], c["reasons"]) || !reflect.DeepEqual(c["reasons"], s["reasons"]) {
+			t.Errorf("row %d differs across MCP (%v), CLI list (%v), CLI show (%v)", i, m, c, s)
+		}
+	}
+
+	// Verify human-readable CLI outputs surface carried state and stale reasons.
+	listText := p.mei("evidence", "list", "--attempt", attempt)
+	for _, want := range []string{"fresh (counted)", "carried (counted)", "stale (src/unrelated.go (modified))"} {
+		if !strings.Contains(listText, want) {
+			t.Errorf("mei evidence list missing %q:\n%s", want, listText)
+		}
+	}
+	showText := p.mei("attempt", "show", attempt[:14])
+	for _, want := range []string{"CARRIED (world moved, dependencies unchanged; counted)", "STALE (not counted): src/unrelated.go (modified)"} {
+		if !strings.Contains(showText, want) {
+			t.Errorf("mei attempt show missing %q:\n%s", want, showText)
+		}
+	}
+	statusText := p.mei("status")
+	if !strings.Contains(statusText, "counted 2, stale 1, superseded 0, not independent 2, carried 1") {
+		t.Errorf("mei status:\n%s", statusText)
+	}
+	_, _ = evCarried, evStale
 }
 
 // ---- rows that belong to later milestones ------------------------------------

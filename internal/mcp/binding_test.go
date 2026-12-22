@@ -172,3 +172,132 @@ func mustIssue(t *testing.T, issuer crypto.KeyPair, principal, intent string, sc
 	}
 	return encoded
 }
+
+func TestEvidenceFootprintAllowsDependenciesOutsideWriteScopeAndRejectsBadSyntax(t *testing.T) {
+	s, issuer := enforcingServer(t)
+
+	// Grant repo-level intent creation only to set up a write-restricted intent,
+	// then act with a token narrowed to src/** (denying src/secret/**).
+	repoTok := issueToken(t, issuer, s.Principal, specv1.CapabilityTokenAnyIntent)
+	intentArgs := `{"repo":"r","title":"auth fix","goal":"g","acceptance":[{"text":"tests pass"}],"scope":{"allow":["src/**"],"deny":["src/secret/**"],"mode":"enforce"},"capability_token":` + string(repoTok) + `}`
+	created, err := handleIntentCreate(context.Background(), s, json.RawMessage(intentArgs))
+	if err != nil {
+		t.Fatalf("intent_create: %v", err)
+	}
+	intentID := created.(specv1.Intent).ID
+
+	narrowBytes := mustIssue(t, issuer, s.Principal, intentID, specv1.Scope{
+		Allow: []string{"src/**"},
+		Deny:  []string{"src/secret/**"},
+		Mode:  specv1.ScopeModeEnforce,
+	})
+	tok := tokenArg(t, narrowBytes)
+
+	opened := mustCall(t, s, "attempt_open", map[string]any{"intent": intentID, "capability_token": tok})
+	attemptID := opened["id"].(string)
+
+	// 1. Write-scope enforcement and intent_check_path scope checks remain intact.
+	for _, outOfScope := range []string{"pkg/crypto/hash.go", "docs/readme.md", "src/secret/key.pem"} {
+		if _, errText := call(t, s, "attempt_write", map[string]any{
+			"attempt":          attemptID,
+			"path":             outOfScope,
+			"content":          "x",
+			"capability_token": tok,
+		}); errText == "" {
+			t.Errorf("attempt_write accepted out-of-scope path %q", outOfScope)
+		}
+		if _, errText := call(t, s, "intent_check_path", map[string]any{
+			"intent":           intentID,
+			"path":             outOfScope,
+			"capability_token": tok,
+		}); errText == "" {
+			t.Errorf("intent_check_path accepted out-of-scope path %q", outOfScope)
+		}
+	}
+
+	// Commit an in-scope file so a real world exists.
+	mustCall(t, s, "attempt_write", map[string]any{
+		"attempt":          attemptID,
+		"path":             "src/login.go",
+		"content":          "package src\n",
+		"capability_token": tok,
+	})
+	world := mustCall(t, s, "attempt_commit", map[string]any{"attempt": attemptID, "capability_token": tok})["world"].(string)
+
+	// 2. Agents CAN submit and ingest evidence declaring dependencies outside their write scope.
+	sub := mustCall(t, s, "evidence_submit", map[string]any{
+		"attempt":          attemptID,
+		"world":            world,
+		"kind":             "test-run",
+		"outcome":          "pass",
+		"footprint":        []string{"pkg/crypto/hash.go", "pkg/crypto/**", "shared/config.yaml", "src/login.go"},
+		"payload":          map[string]any{"passed": 2},
+		"capability_token": tok,
+	})
+	if fp, _ := sub["footprint"].([]any); len(fp) != 3 {
+		t.Fatalf("normalized footprint = %v, want 3 entries (pkg/crypto/**, shared/config.yaml, src/login.go)", sub["footprint"])
+	}
+
+	ing := mustCall(t, s, "evidence_ingest", map[string]any{
+		"attempt":          attemptID,
+		"world":            world,
+		"report":           report(t, "junit_pass.xml"),
+		"footprint":        []string{"pkg/crypto/**"},
+		"capability_token": tok,
+	})
+	ingEv := ing["evidence"].(map[string]any)
+	if fp, _ := ingEv["footprint"].([]any); len(fp) != 1 || fp[0] != "pkg/crypto/**" {
+		t.Fatalf("ingested footprint = %v, want [pkg/crypto/**]", ingEv["footprint"])
+	}
+
+	// 3. Invalid footprint syntax must be rejected on both tools.
+	for _, bad := range []string{"../outside.go", "/etc/passwd", "sym:pkg.Verify", "src/[unclosed"} {
+		if _, errText := call(t, s, "evidence_submit", map[string]any{
+			"attempt":          attemptID,
+			"world":            world,
+			"kind":             "test-run",
+			"outcome":          "pass",
+			"footprint":        []string{bad},
+			"payload":          map[string]any{"passed": 1},
+			"capability_token": tok,
+		}); !strings.Contains(errText, "invalid footprint") {
+			t.Errorf("evidence_submit accepted/misreported bad footprint %q: %q", bad, errText)
+		}
+		if _, errText := call(t, s, "evidence_ingest", map[string]any{
+			"attempt":          attemptID,
+			"world":            world,
+			"report":           report(t, "junit_pass.xml"),
+			"footprint":        []string{bad},
+			"capability_token": tok,
+		}); !strings.Contains(errText, "invalid footprint") {
+			t.Errorf("evidence_ingest accepted/misreported bad footprint %q: %q", bad, errText)
+		}
+	}
+
+	// 4. Operation restriction on capability tokens still blocks evidence_submit.
+	readOnlyTok, err := identity.Issue(identity.IssueParams{
+		Principal:  s.Principal,
+		Intent:     intentID,
+		IssuedBy:   "human:lakin",
+		Scope:      specv1.Scope{Allow: []string{"**"}, Mode: specv1.ScopeModeEnforce},
+		Operations: []string{"evidence_query"},
+	}, issuer.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readOnlyRaw, err := identity.Encode(readOnlyTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, errText := call(t, s, "evidence_submit", map[string]any{
+		"attempt":          attemptID,
+		"world":            world,
+		"kind":             "test-run",
+		"outcome":          "pass",
+		"footprint":        []string{"pkg/crypto/**"},
+		"payload":          map[string]any{"passed": 1},
+		"capability_token": tokenArg(t, readOnlyRaw),
+	}); !strings.Contains(errText, "does not permit this operation") {
+		t.Errorf("read-only token allowed evidence_submit: %q", errText)
+	}
+}

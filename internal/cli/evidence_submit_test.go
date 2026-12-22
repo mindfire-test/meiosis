@@ -222,4 +222,17 @@ func TestEvidenceSubmitFootprintFromReportAndTTL(t *testing.T) {
 	if out, err := run("", "evidence", "submit", "--repo", root, "--producer", "human:lakin", "--from", report, "--ttl", "0s"); err == nil {
 		t.Fatalf("--ttl 0s was accepted: %s", out)
 	}
+
+	// Valid footprints outside write scope succeed and are normalized.
+	crossScope := submitted(t, root, "--from", testdata+"junit_pass.xml", "--footprint", "pkg/crypto/sign.go", "--footprint", "pkg/**")
+	if fp, _ := crossScope["footprint"].([]any); len(fp) != 1 || fp[0] != "pkg/**" {
+		t.Fatalf("cross-scope footprint = %v, want [pkg/**]", crossScope["footprint"])
+	}
+
+	// Invalid footprint syntax must be rejected.
+	for _, bad := range []string{"../escape.go", "/abs/path.go", "sym:pkg.Func", "src/[unclosed"} {
+		if out, err := run("", "evidence", "submit", "--repo", root, "--producer", "human:lakin", "--from", testdata+"junit_pass.xml", "--footprint", bad); err == nil || !strings.Contains(err.Error(), "invalid footprint") {
+			t.Errorf("--footprint %q = (%v, %s), want invalid footprint error", bad, err, out)
+		}
+	}
 }

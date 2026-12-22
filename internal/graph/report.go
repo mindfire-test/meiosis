@@ -3,6 +3,7 @@ package graph
 import (
 	"context"
 	"errors"
+	"time"
 
 	specv1 "github.com/mindfire-test/meiosis/pkg/spec/v1"
 	"github.com/mindfire-test/meiosis/pkg/storage"
@@ -10,19 +11,27 @@ import (
 
 // EvidenceSummary is one evidence record as shown in an attempt report.
 type EvidenceSummary struct {
-	ID          string `json:"id"`
-	Kind        string `json:"kind"`
-	Outcome     string `json:"outcome"`
-	Producer    string `json:"producer"`
-	Independent bool   `json:"independent"`
-	World       string `json:"world"`
+	ID          string           `json:"id"`
+	Kind        string           `json:"kind"`
+	Outcome     string           `json:"outcome"`
+	Producer    string           `json:"producer"`
+	Independent bool             `json:"independent"`
+	World       string           `json:"world"`
+	Footprint   []string         `json:"footprint,omitempty"`
+	ExpiresAt   *time.Time       `json:"expires_at,omitempty"`
+	Standing    Standing         `json:"standing"`
+	Reasons     []StandingReason `json:"reasons,omitempty"`
 	// Fresh is true when the evidence was produced against the attempt's
-	// current world. Footprint-based invalidation arrives in M2.
+	// current world (and is neither expired nor superseded).
 	Fresh bool `json:"fresh"`
+	// Carried is true when the world moved since the evidence was produced,
+	// its footprint was unaffected, and it has neither expired nor been
+	// superseded.
+	Carried bool `json:"carried,omitempty"`
 	// SupersededBy is the record that corrected this one, if any (FR-4.12).
 	SupersededBy string `json:"superseded_by,omitempty"`
-	// Counted is true only for evidence that may satisfy a policy: fresh and
-	// not superseded. Stale and superseded evidence is kept but never counted.
+	// Counted is true only for evidence that may satisfy a policy: fresh or
+	// carried (neither stale, expired, nor superseded).
 	Counted bool `json:"counted"`
 }
 
@@ -37,8 +46,14 @@ type AttemptReport struct {
 	Evidence    []EvidenceSummary   `json:"evidence"`
 }
 
-// BuildAttemptReport assembles the report for attempt.
+// BuildAttemptReport assembles the report for attempt as of the current time.
 func BuildAttemptReport(ctx context.Context, s *Store, attempt specv1.Attempt) (AttemptReport, error) {
+	return BuildAttemptReportAt(ctx, s, attempt, time.Now().UTC())
+}
+
+// BuildAttemptReportAt assembles the report for attempt as of now, evaluating
+// every evidence record's standing against attempt.World.
+func BuildAttemptReportAt(ctx context.Context, s *Store, attempt specv1.Attempt, now time.Time) (AttemptReport, error) {
 	report := AttemptReport{
 		Attempt:   attempt,
 		Committed: attempt.World != attempt.BaseWorld,
@@ -71,13 +86,32 @@ func BuildAttemptReport(ctx context.Context, s *Store, attempt specv1.Attempt) (
 	if err != nil {
 		return AttemptReport{}, err
 	}
-	superseded := SupersededBy(evidence)
-	for _, e := range evidence {
-		fresh := e.World == attempt.World
+	assessments, err := s.StandingEngine().EvaluateAllAt(ctx, evidence, attempt.World, now)
+	if err != nil {
+		return AttemptReport{}, err
+	}
+	for _, a := range assessments {
+		e := a.Evidence
+		var expiresAt *time.Time
+		if !e.ExpiresAt.IsZero() {
+			t := e.ExpiresAt
+			expiresAt = &t
+		}
 		report.Evidence = append(report.Evidence, EvidenceSummary{
-			ID: e.ID, Kind: string(e.Kind), Outcome: string(e.Outcome), Producer: e.Producer,
-			Independent: e.Independent, World: e.World.String(), Fresh: fresh,
-			SupersededBy: superseded[e.ID], Counted: fresh && superseded[e.ID] == "",
+			ID:           e.ID,
+			Kind:         string(e.Kind),
+			Outcome:      string(e.Outcome),
+			Producer:     e.Producer,
+			Independent:  e.Independent,
+			World:        e.World.String(),
+			Footprint:    e.Footprint,
+			ExpiresAt:    expiresAt,
+			Standing:     a.Standing,
+			Reasons:      a.Reasons,
+			Fresh:        a.Standing == StandingFresh,
+			Carried:      a.Standing == StandingCarried,
+			SupersededBy: a.SupersededBy,
+			Counted:      a.Standing.Counts(),
 		})
 	}
 	return report, nil
